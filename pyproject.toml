@@ -1,0 +1,40 @@
+[project]
+name = "dida365-workflow-server"
+version = "0.1.0"
+description = "Daily task scheduler MVP backend (Dida365 + rule-based scheduling)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0.36",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "httpx>=0.27",
+    "tzdata>=2024.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "respx>=0.21",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["src/server/tests"]
+pythonpath = ["src/server"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src/server/app", "src/server/scripts", "src/server/tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
+ignore = ["B008"]
+
+[tool.uv]
+# 只作为运行环境，不打包安装
+package = false
+

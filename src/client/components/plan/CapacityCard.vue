@@ -8,7 +8,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{ change: [hours: number] }>()
 
+const open = ref(false)
 const draft = ref(props.capacityHours)
+
 watch(
   () => props.capacityHours,
   (value) => {
@@ -16,16 +18,25 @@ watch(
   },
 )
 
-const presets = [1, 2, 3, 4, 6]
 const percent = computed(() => {
   if (props.capacityHours <= 0) return 0
   return Math.min(100, Math.round((props.plannedHours / props.capacityHours) * 100))
 })
 const over = computed(() => props.plannedHours > props.capacityHours + 0.001)
 
-function commit(hours: number) {
-  draft.value = hours
-  emit('change', hours)
+function openDialog() {
+  draft.value = props.capacityHours
+  open.value = true
+}
+
+function confirm() {
+  open.value = false
+  emit('change', draft.value)
+}
+
+function cancel() {
+  open.value = false
+  draft.value = props.capacityHours
 }
 </script>
 
@@ -39,21 +50,12 @@ function commit(hours: number) {
           <span class="text-lg text-mist-400">/ {{ capacityHours.toFixed(1) }} 小时</span>
         </p>
       </div>
-      <div class="flex items-center gap-2">
-        <button
-          v-for="hours in presets"
-          :key="hours"
-          class="rounded-lg border px-3 py-1.5 text-xs transition"
-          :class="
-            capacityHours === hours
-              ? 'border-mint-400/60 bg-mint-400/10 text-mint-300'
-              : 'border-ink-600 text-mist-200 hover:border-ink-600/80 hover:bg-ink-800'
-          "
-          @click="commit(hours)"
-        >
-          {{ hours }}h
-        </button>
-      </div>
+      <button
+        class="rounded-lg border border-ink-600 px-3 py-1.5 text-xs text-mist-200 transition hover:border-mint-400/60 hover:bg-ink-800"
+        @click="openDialog"
+      >
+        改变可用时间
+      </button>
     </div>
 
     <div class="mt-5 h-2 w-full overflow-hidden rounded-full bg-ink-800">
@@ -64,20 +66,49 @@ function commit(hours: number) {
       />
     </div>
 
-    <div class="mt-5 flex items-center gap-4">
-      <input
-        v-model.number="draft"
-        type="range"
-        min="0"
-        max="12"
-        step="0.5"
-        class="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink-700"
-        @change="emit('change', draft)"
-      />
-      <span class="w-16 text-right text-sm tnum text-mist-200">{{ draft.toFixed(1) }}h</span>
-    </div>
-    <p class="mt-2 text-[11px] text-mist-400">
-      今天还能工作多久？不填就按设置里的默认值算，改完立刻重排。
+    <p class="mt-3 text-[11px] text-mist-400">
+      今天还能工作多久？点「改变可用时间」调整，改完再重排。
     </p>
   </section>
+
+  <!-- 弹窗：滑动条选择，确认/取消 -->
+  <Teleport to="body">
+    <div
+      v-if="open"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+      @click.self="cancel"
+    >
+      <div class="w-full max-w-sm rounded-2xl border border-ink-700 bg-ink-900 p-6 shadow-2xl">
+        <p class="text-sm font-medium text-mist-50">改变今天的可用时间</p>
+        <p class="mt-1 text-xs text-mist-400">拖动滑条选择，确定后立即按新容量重排。</p>
+
+        <div class="mt-6 flex items-center gap-4">
+          <input
+            v-model.number="draft"
+            type="range"
+            min="0"
+            max="12"
+            step="0.5"
+            class="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-ink-700 accent-mint-400"
+          />
+          <span class="w-16 text-right text-lg tnum text-mint-300">{{ draft.toFixed(1) }}h</span>
+        </div>
+
+        <div class="mt-6 flex justify-end gap-2">
+          <button
+            class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 transition hover:bg-ink-800"
+            @click="cancel"
+          >
+            取消
+          </button>
+          <button
+            class="rounded-lg border border-mint-400/60 bg-mint-400/10 px-4 py-2 text-xs text-mint-300 transition hover:bg-mint-400/20"
+            @click="confirm"
+          >
+            确认
+          </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>

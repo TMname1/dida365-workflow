@@ -203,6 +203,10 @@ curl http://127.0.0.1:8000/api/health
 
 标签就是任务上那个 `#sched` 的文字，只填不带 `#` 的部分。
 
+### 顺带一提：专注记录要另配一个 Cookie
+
+「专注清单」那一栏是另一条链路。官方 Open API 没有专注记录接口，写专注记录只能调网页版私有接口，需要额外的 `DIDA_WEB_TOKEN`：浏览器登录 dida365.com → 开发者工具 Application → Cookies → 复制 `t` 的值贴进 `.env`。**这不是 OAuth token**，两者互不替代；Cookie 过期后重贴一次即可。详见 <README.md> 的「专注记录」一节。
+
 然后回到主流程：<README.md>
 
 ---

@@ -20,7 +20,6 @@
     "api:test": "uv run pytest -q",
     "api:lint": "uv run ruff check src/server && uv run ruff format --check src/server",
     "api:auth": "uv run python src/server/scripts/dida_auth.py",
-    "api:probe": "uv run python src/server/scripts/probe_dida.py --write",
     "api:seed": "uv run python src/server/scripts/seed_demo.py",
     "api:seed:reset": "uv run python src/server/scripts/seed_demo.py --reset",
     "api:seed:clear": "uv run python src/server/scripts/seed_demo.py --clear"

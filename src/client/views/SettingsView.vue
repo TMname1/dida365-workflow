@@ -2,24 +2,58 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api } from '@/api'
-import type { AppSettings, AuthStatus, ListItem } from '@/api/types'
+import type { AppSettings, AuthStatus, FocusPreview, FocusStatus, ListItem } from '@/api/types'
 
-const form = reactive<AppSettings>({ list_id: '', filter_tag: '' })
+const form = reactive<AppSettings>({ list_id: '', filter_tag: '', focus_list_id: '' })
 const auth = ref<AuthStatus | null>(null)
 const lists = ref<ListItem[]>([])
 const message = ref<string | null>(null)
 const errorRef = ref<string | null>(null)
 const busy = ref(false)
 
+const focus = ref<FocusStatus | null>(null)
+const preview = ref<FocusPreview | null>(null)
+const focusBusy = ref(false)
+const focusNote = ref<string | null>(null)
+const focusError = ref<string | null>(null)
+
+/** 后端给出的跳过原因 → 人话 */
+const REASON_LABEL: Record<string, string> = {
+  no_due_date: '没有到期时间',
+  all_day: '全天任务',
+  future: '时间还没到',
+  too_short: '不足 1 分钟',
+  too_long: '超过 12 小时',
+  unpaired: '没有配对的同名任务',
+}
+
+function reasonLabel(reason: string): string {
+  return REASON_LABEL[reason] ?? reason
+}
+
+function fmtMoment(value: string): string {
+  const at = new Date(value)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
 /** 与后端 settings_store.ALL_LISTS 一致：遍历账号下所有清单 */
 const ALL_LISTS = '*'
 
 const isAll = computed(() => form.list_id.trim() === ALL_LISTS)
 
-const openCount = computed(() => lists.value.filter((item) => !item.closed).length)
-const archivedCount = computed(() => lists.value.filter((item) => item.closed).length)
-
 const matched = computed(() => lists.value.find((item) => item.id === form.list_id.trim()))
+
+/** 已保存的清单可能已被归档/删除（后端不再返回它）：留一条占位项，免得下拉看起来是空的。 */
+const unknownSelected = computed(() => {
+  const id = form.list_id.trim()
+  return id && id !== ALL_LISTS && lists.value.length > 0 && !matched.value ? id : ''
+})
+
+const unknownFocusSelected = computed(() => {
+  const id = form.focus_list_id.trim()
+  return id && lists.value.length > 0 && !lists.value.some((item) => item.id === id) ? id : ''
+})
 
 /** 填的是分组 ID 时，把这个分组下的清单列出来，省得用户对着 ID 发愣。 */
 const sameGroup = computed(() => {
@@ -31,19 +65,12 @@ const listHint = computed<{ tone: 'ok' | 'warn'; text: string } | null>(() => {
   if (isAll.value) {
     return {
       tone: 'ok',
-      text: `全部清单（跳过 ${archivedCount.value} 个已归档，共扫 ${openCount.value} 个），只保留带标签的任务`,
+      text: `全部清单（共 ${lists.value.length} 个），只保留带标签的任务`,
     }
   }
   const id = form.list_id.trim()
   if (!id || lists.value.length === 0) return null
-  if (matched.value) {
-    return matched.value.closed
-      ? {
-          tone: 'warn',
-          text: `清单「${matched.value.name}」已归档：单独选中仍会读取，选「全部清单」时会被跳过。`,
-        }
-      : { tone: 'ok', text: `清单「${matched.value.name}」` }
-  }
+  if (matched.value) return { tone: 'ok', text: `清单「${matched.value.name}」` }
   if (sameGroup.value.length > 0) {
     const names = sameGroup.value.map((item) => item.name).join('、')
     return {
@@ -53,7 +80,7 @@ const listHint = computed<{ tone: 'ok' | 'warn'; text: string } | null>(() => {
   }
   return {
     tone: 'warn',
-    text: '这个 ID 不是清单。如果是从 #f/... 这种地址复制的，那属于分组或过滤器，不是清单；可以勾选下面的「读取全部清单」。',
+    text: '这个 ID 找不到对应清单（已归档、已删除的清单不会列出来）。如果是从 #f/... 这种地址复制的，那属于分组或过滤器，不是清单；可以勾选下面的「读取全部清单」。',
   }
 })
 
@@ -70,6 +97,15 @@ async function load() {
   Object.assign(form, settingsRow)
   auth.value = authRow
   if (authRow.token_ready) await loadLists()
+  await loadFocus()
+}
+
+async function loadFocus() {
+  try {
+    focus.value = await api.focusStatus()
+  } catch {
+    focus.value = null
+  }
 }
 
 function pickFromList(event: Event) {
@@ -118,6 +154,46 @@ async function refresh() {
     errorRef.value = err instanceof Error ? err.message : '刷新失败'
   } finally {
     busy.value = false
+  }
+}
+
+/** 专注清单要落到服务端才生效（预览/执行都是后端跑），所以每次操作前先 PATCH 一次。 */
+async function persistFocusList(): Promise<boolean> {
+  Object.assign(form, await api.patchSettings({ focus_list_id: form.focus_list_id }))
+  return true
+}
+
+async function runPreview() {
+  focusBusy.value = true
+  focusError.value = null
+  focusNote.value = null
+  try {
+    await persistFocusList()
+    preview.value = await api.focusPreview()
+    const { pairs, skipped } = preview.value
+    focusNote.value = `可迁移 ${pairs.length} 组，跳过 ${skipped.length} 条。预览不会写入也不会删除。`
+  } catch (err) {
+    focusError.value = err instanceof Error ? err.message : '预览失败'
+  } finally {
+    focusBusy.value = false
+  }
+}
+
+async function runMigrate() {
+  focusBusy.value = true
+  focusError.value = null
+  focusNote.value = null
+  preview.value = null
+  try {
+    await persistFocusList()
+    const result = await api.focusMigrate()
+    focusNote.value = result.message ?? `状态：${result.status}`
+    await loadFocus()
+  } catch (err) {
+    focusError.value = err instanceof Error ? err.message : '执行失败'
+    await loadFocus()
+  } finally {
+    focusBusy.value = false
   }
 }
 
@@ -190,9 +266,12 @@ onMounted(load)
           @change="pickFromList"
         >
           <option value="">— 选择清单 —</option>
-          <option :value="ALL_LISTS">全部清单（{{ openCount }} 个，跳过已归档）</option>
+          <option :value="ALL_LISTS">全部清单（{{ lists.length }} 个）</option>
+          <option v-if="unknownSelected" :value="unknownSelected">
+            {{ unknownSelected }}（不在清单列表里）
+          </option>
           <option v-for="item in lists" :key="item.id" :value="item.id">
-            {{ item.name }}{{ item.closed ? '（已归档）' : '' }}
+            {{ item.name }}
           </option>
         </select>
       </label>
@@ -222,6 +301,99 @@ onMounted(load)
           保存
         </button>
       </div>
+    </section>
+
+    <section class="mt-4 rounded-2xl border border-ink-700/70 bg-ink-900/60 p-5">
+      <header class="mb-3">
+        <h3 class="text-sm font-medium text-mist-50">专注记录</h3>
+        <p class="mt-1 text-[11px] leading-relaxed text-mist-400">
+          清单里同名的两条任务按到期时间配对——早的是开始、晚的是结束。每天
+          00:00 自动写成一条滴答专注记录，然后删掉这两条任务。配对不上的、全天任务、
+          时间还没到的，一律留着不动。
+        </p>
+      </header>
+
+      <label class="block">
+        <span class="text-[11px] text-mist-400">专注清单</span>
+        <select
+          v-model="form.focus_list_id"
+          class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none focus:border-mint-400/60"
+        >
+          <option value="">— 不启用 —</option>
+          <option v-if="unknownFocusSelected" :value="unknownFocusSelected">
+            {{ unknownFocusSelected }}（不在清单列表里）
+          </option>
+          <option v-for="item in lists" :key="item.id" :value="item.id">
+            {{ item.name }}
+          </option>
+        </select>
+      </label>
+
+      <p
+        class="mt-2 text-[11px]"
+        :class="focus?.web_token_ready ? 'text-mint-300' : 'text-flare-400'"
+      >
+        网页版 Cookie：{{ focus?.web_token_ready ? '已配置' : '未配置' }}
+        <span class="text-mist-400">
+          ——写专注记录只能走滴答网页版私有接口，需要把浏览器 Cookie 里的 t= 值填进
+          .env 的 DIDA_WEB_TOKEN。
+        </span>
+      </p>
+
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button
+          class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 transition hover:bg-ink-800 disabled:opacity-50"
+          :disabled="focusBusy || !form.focus_list_id"
+          @click="runPreview"
+        >
+          预览配对
+        </button>
+        <button
+          class="rounded-lg border border-rose-400/40 px-4 py-2 text-xs text-rose-400 transition hover:bg-rose-400/10 disabled:opacity-50"
+          :disabled="focusBusy || !form.focus_list_id || !focus?.web_token_ready"
+          @click="runMigrate"
+        >
+          立即执行（会写专注记录并删任务）
+        </button>
+      </div>
+
+      <p v-if="focusNote" class="mt-3 rounded-lg bg-ink-950/60 px-3 py-2 text-[11px] text-mist-200">
+        {{ focusNote }}
+      </p>
+      <p v-if="focusError" class="mt-3 text-[11px] text-rose-400">{{ focusError }}</p>
+
+      <div v-if="preview" class="mt-3 space-y-1">
+        <div
+          v-for="pair in preview.pairs"
+          :key="pair.start_task_id"
+          class="flex items-baseline justify-between gap-3 border-b border-ink-700/40 pb-1 text-[11px] last:border-0"
+        >
+          <span class="truncate text-mist-200">{{ pair.title }}</span>
+          <span class="shrink-0 font-mono text-mist-400">
+            {{ fmtMoment(pair.start_at) }} → {{ fmtMoment(pair.end_at) }} ·
+            {{ pair.minutes }} 分钟
+          </span>
+        </div>
+        <p v-if="preview.skipped.length" class="pt-1 text-[11px] text-mist-400">
+          跳过
+          <span v-for="item in preview.skipped" :key="item.task_id">
+            {{ item.title }}（{{ reasonLabel(item.reason) }}）
+          </span>
+        </p>
+        <p v-if="preview.pairs.length === 0" class="text-[11px] text-mist-400">
+          这个清单里还没有能配对的同名任务。
+        </p>
+      </div>
+
+      <p v-if="focus && focus.status !== 'never'" class="mt-3 text-[11px] text-mist-400">
+        上次运行：{{ focus.status }}
+        <span v-if="focus.finished_at"> · {{ fmtMoment(focus.finished_at) }}</span>
+        <span v-if="focus.stats">
+          · 写入 {{ focus.stats.recorded }} 条，删除 {{ focus.stats.deleted }} 条，失败
+          {{ focus.stats.failed }} 组
+        </span>
+        <span v-if="focus.error" class="text-rose-400"> · {{ focus.error }}</span>
+      </p>
     </section>
 
     <div class="mt-4 flex flex-wrap gap-2">

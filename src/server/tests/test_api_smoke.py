@@ -14,6 +14,35 @@ def test_health(client) -> None:
     assert body["token_ready"] is False
 
 
+def test_auth_callback_redirects_to_frontend_origin(client, monkeypatch) -> None:
+    """授权完成后必须回到前端（5173），不能留在后端端口读到过期的 dist/。
+
+    回归：曾经用相对路径 "/" 重定向，浏览器停在 8000，
+    后端托管的是打包产物，用户看到的就是"刚改的界面又回退了"。
+    """
+    monkeypatch.setenv("FRONTEND_ORIGIN", "http://127.0.0.1:5173")
+
+    from app.config import reload_settings
+
+    reload_settings()
+    # 不带真实授权码：exchange 会失败并走 error 分支，但重定向目标仍应是前端
+    resp = client.get("/api/auth/callback", params={"code": "bad"}, follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("http://127.0.0.1:5173/?auth=")
+
+
+def test_auth_callback_falls_back_to_self_when_origin_empty(client, monkeypatch) -> None:
+    """单端口生产模式：FRONTEND_ORIGIN 留空就回跳自身。"""
+    monkeypatch.setenv("FRONTEND_ORIGIN", "")
+
+    from app.config import reload_settings
+
+    reload_settings()
+    resp = client.get("/api/auth/callback", params={"code": "bad"}, follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("/?auth=")
+
+
 def test_settings_defaults_and_patch(client) -> None:
     resp = client.get("/api/settings")
     assert resp.status_code == 200

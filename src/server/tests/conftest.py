@@ -22,6 +22,9 @@ def client(tmp_path, monkeypatch):
     db_file = tmp_path / "test.db"
     monkeypatch.setenv("APP_DB_PATH", str(db_file))
     monkeypatch.setenv("APP_TZ", "Asia/Shanghai")
+    # 隔离 token 文件：否则真实授权过之后（data/token.json 存在），
+    # 断言"未授权"的用例会随本机状态漂移。
+    monkeypatch.setenv("TOKEN_FILE", str(tmp_path / "token.json"))
 
     from app.config import reload_settings
 

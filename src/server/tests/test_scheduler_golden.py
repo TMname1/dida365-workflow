@@ -146,7 +146,11 @@ def test_done_item_frozen() -> None:
     )
     frozen = [i for i in out.items if i.origin == "frozen"]
     assert len(frozen) == 1 and frozen[0].minutes == 60
-    assert "锁定" in frozen[0].reason
+    # 冻结原因要说实话：这是"已完成"，不是笼统的"已发布/锁定"
+    assert frozen[0].flags == ("done",)
+    assert frozen[0].reason == "已完成"
+    # 原状态必须带回，否则重排一次已完成项就退回 planned
+    assert frozen[0].status == "done"
 
 
 # 11. 进行中的项保留原样，只排剩余部分
@@ -245,7 +249,124 @@ def test_replan_today_subtracts_future() -> None:
     assert out.total_minutes(TODAY) == 120
 
 
-# 22. 架构约束：调度器不得依赖 IO / 框架 / 时钟
+# 22. 已占位不能被 spent 截断：剩余 4h、未来已占 2h、已花 0 → 今天还能排 2h
+# 回归用例：曾经把"已占位"并进 spent_minutes，被 estimate 截断后剩余变 0，任务凭空消失
+def test_replan_today_planned_minutes_not_clamped_by_estimate() -> None:
+    out = replan_today(
+        [task("a", due=5, est=4, spent=0)],
+        today=TODAY,
+        capacity_minutes=240,
+        params=params(),
+        future_minutes_by_task={"a": 120},
+    )
+    assert out.total_minutes(TODAY) == 120
+    assert len(out.items) == 1
+
+
+# 23. 剩余已被未来占满：今天不排，但不算"排不进去"
+def test_replan_today_fully_covered_by_future() -> None:
+    out = replan_today(
+        [task("a", due=5, est=2)],
+        today=TODAY,
+        capacity_minutes=240,
+        params=params(),
+        future_minutes_by_task={"a": 120},
+    )
+    assert out.items == ()
+    assert out.unplanned == ()
+
+
+# 24. 未来只占了一部分、今天也排不下：缺口要如实进 unplanned（不能静默）
+def test_replan_today_partial_future_reports_gap() -> None:
+    out = replan_today(
+        [task("a", due=5, est=6), task("b", due=9, est=6)],
+        today=TODAY,
+        capacity_minutes=120,  # 今天只有 2h
+        params=params(),
+        future_minutes_by_task={"a": 60},  # a 剩 6h，其中 1h 已排在后面
+    )
+    # 今天 2h 容量、80% 上限 = 96 → 取 30 栅格 90；b 排不下，必须出现在 unplanned
+    assert out.total_minutes(TODAY) == 90
+    assert any(u.task_id == "b" for u in out.unplanned)
+
+
+# 25. 冻结但还没完成的项：既占当天容量，也要从剩余里扣（否则同一份工时被排两次）
+def test_frozen_planned_item_deducted_from_remaining() -> None:
+    out = schedule(
+        [task("a", due=5, est=6)],
+        days((0, 4), (1, 4), (2, 4)),
+        params(),
+        previous=(PreviousItem(task_id="a", day=TODAY, minutes=120, status="planned"),),
+        freeze_days=(TODAY,),
+    )
+    # 今天 = 冻结的 120 + 剩余容量补的 60；总量仍是 6h（旧逻辑会排成 9h）
+    assert out.total_minutes(TODAY) == 180
+    assert sum(i.minutes for i in out.items) == 360
+
+
+# 26. 勾选一项不该冻结整天：其余项照常重排
+def test_done_item_does_not_freeze_whole_day() -> None:
+    out = schedule(
+        [task("a", due=3, est=2, spent=2), task("b", due=5, est=3)],
+        days((0, 4), (1, 4)),
+        params(),
+        previous=(
+            PreviousItem("a", d(0), 60, status="done"),
+            PreviousItem("b", d(0), 120, status="planned"),
+        ),
+    )
+    frozen = [i for i in out.items if i.origin == "frozen"]
+    assert [i.task_id for i in frozen] == ["a"]
+    # b 没有被牵连：仍然按正常逻辑参与今天的排期
+    assert any(i.task_id == "b" and i.day == TODAY and i.origin == "auto" for i in out.items)
+
+
+# 27. 已发布项单独冻结（不靠"今天有没有发布过"推断整天）
+def test_published_item_frozen_with_flag() -> None:
+    out = schedule(
+        [task("a", due=5, est=3)],
+        days((0, 4), (1, 4)),
+        params(),
+        previous=(PreviousItem("a", d(0), 60, status="planned", published=True),),
+    )
+    frozen = [i for i in out.items if i.origin == "frozen"]
+    assert len(frozen) == 1
+    assert frozen[0].flags == ("published",)
+    assert "已写回滴答" in frozen[0].reason
+    # 已发布的 60 分钟要从剩余里扣掉，不能排成 4h
+    assert sum(i.minutes for i in out.items) == 180
+
+
+# 28. 已完成项占住当天：同一任务不在同日追加第二条，剩余排到后面的日子
+def test_done_item_blocks_same_day_second_slice() -> None:
+    out = schedule(
+        [task("a", due=5, est=3, spent=1)],
+        days((0, 4), (1, 4)),
+        params(),
+        previous=(PreviousItem("a", d(0), 60, status="done"),),
+    )
+    today_items = [i for i in out.items if i.day == TODAY]
+    assert len(today_items) == 1
+    assert today_items[0].status == "done"
+    # 剩下的 2h 顺延到明天，而不是今天再来一行同名任务
+    assert out.total_minutes(d(1)) == 120
+
+
+# 29. 一项可以同时有多个真实原因，标签要并列显示而不是互相掩盖
+def test_frozen_item_can_carry_multiple_flags() -> None:
+    out = schedule(
+        [task("a", due=5, est=3)],
+        days((0, 4)),
+        params(),
+        previous=(PreviousItem("a", d(0), 60, status="in_progress", locked=True, published=True),),
+    )
+    frozen = [i for i in out.items if i.origin == "frozen"]
+    assert len(frozen) == 1
+    assert frozen[0].flags == ("published", "locked", "in_progress")
+    assert frozen[0].status == "in_progress"
+
+
+# 29. 架构约束：调度器不得依赖 IO / 框架 / 时钟
 def test_scheduler_is_pure() -> None:
     root = Path(__file__).resolve().parents[1] / "app" / "services" / "scheduler"
     banned_modules = {"httpx", "sqlalchemy", "fastapi", "requests"}

@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, capacity, health, plan, settings, sync, tasks
+from app.api import auth, health, lists, settings, sync, tasks
 from app.config import get_settings
 from app.db import init_engine, session_scope
 from app.errors import AppError, app_error_handler
@@ -43,7 +43,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    for module in (health, settings, capacity, tasks, auth, sync, plan):
+    for module in (health, settings, tasks, lists, auth, sync):
         app.include_router(module.router, prefix="/api")
 
     _mount_static(app)

@@ -85,3 +85,14 @@ def map_task(raw: dict) -> MappedTask:
 def matches_tags(tags: list[str], wanted: list[str]) -> bool:
     lowered = {t.lower() for t in wanted if t}
     return any(tag.lower() in lowered for tag in tags)
+
+
+def in_scope(due_date: date | None, tags: list[str], *, today: date, tag: str) -> bool:
+    """同步与展示共用的一条规则。
+
+    - 今天到期（含已经逾期的）一律要，不管有没有标签；
+    - 其余（未来、或没有到期日）只留带指定标签的。
+    """
+    if due_date is not None and due_date <= today:
+        return True
+    return bool(tag) and matches_tags(tags, [tag])

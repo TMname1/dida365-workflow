@@ -97,6 +97,20 @@ class DidaClient:
                 return None
             raise
 
+    def get_project(self, project_id: str) -> dict | None:
+        """查单个清单。返回 None 表示这个 ID 不是清单（例如填了分组/文件夹的 ID）。
+
+        注意：`project/{id}/data` 对不存在的 ID 会返回空结果而不是报错，
+        所以同步前必须先确认清单本身存在，否则页面会静默显示"没有待办"。
+        """
+        try:
+            return self.get(f"/open/v1/project/{project_id}")
+        except DidaError as exc:
+            body = str(exc.details.get("body", ""))
+            if "resource_not_found" in body or "404" in body or "404" in exc.message:
+                return None
+            raise
+
     def create_task(self, payload: dict) -> dict:
         return self.post("/open/v1/task", payload) or {}
 

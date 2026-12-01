@@ -14,6 +14,8 @@ export interface AppSettings {
   list_id: string
   /** 只保留带这个标签的任务；空字符串表示不过滤 */
   filter_tag: string
+  /** 放「开始/结束」成对任务的清单；每天 00:00 转成专注记录 */
+  focus_list_id: string
 }
 
 export interface Health {
@@ -48,6 +50,67 @@ export interface ListItem {
   name: string
   /** 所属分组（文件夹）；同一分组的清单共用这个 ID */
   group_id: string | null
-  /** 已归档（滴答里的 closed）；选「全部清单」时会被跳过 */
-  closed: boolean
+}
+
+/** 一对可迁移的任务：早的当开始、晚的当结束 */
+export interface FocusPair {
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
+  start_task_id: string
+  end_task_id: string
+}
+
+/** 被护栏拦下的任务（会保留在清单里，不删） */
+export interface FocusSkip {
+  title: string
+  task_id: string
+  /** no_due_date / all_day / future / too_short / too_long / unpaired */
+  reason: string
+}
+
+export interface FocusPreview {
+  list_id: string
+  web_token_ready: boolean
+  pairs: FocusPair[]
+  skipped: FocusSkip[]
+}
+
+export interface FocusStats {
+  pairs: number
+  recorded: number
+  deleted: number
+  skipped: number
+  failed: number
+}
+
+export interface FocusRun {
+  /** ok / partial / running */
+  status: string
+  message: string | null
+  stats: FocusStats | null
+}
+
+export interface FocusRow {
+  title: string
+  start_at: string
+  end_at: string
+  /** pending / recorded / done / failed */
+  state: string
+  focus_id: string
+  last_error: string | null
+}
+
+export interface FocusStatus {
+  /** never / running / ok / partial / error */
+  status: string
+  trigger: string | null
+  started_at: string | null
+  finished_at: string | null
+  stats: FocusStats | null
+  error: string | null
+  web_token_ready: boolean
+  focus_list_id: string
+  recent: FocusRow[]
 }

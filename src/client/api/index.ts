@@ -1,5 +1,15 @@
 import { http } from './http'
-import type { AppSettings, AuthStatus, Health, ListItem, SyncStats, TaskRow } from './types'
+import type {
+  AppSettings,
+  AuthStatus,
+  FocusPreview,
+  FocusRun,
+  FocusStatus,
+  Health,
+  ListItem,
+  SyncStats,
+  TaskRow,
+} from './types'
 
 export const api = {
   health: () => http.get<Health>('/health'),
@@ -15,4 +25,8 @@ export const api = {
 
   settings: () => http.get<AppSettings>('/settings'),
   patchSettings: (patch: Partial<AppSettings>) => http.patch<AppSettings>('/settings', patch),
+
+  focusStatus: () => http.get<FocusStatus>('/focus/status'),
+  focusPreview: () => http.post<FocusPreview>('/focus/preview'),
+  focusMigrate: () => http.post<FocusRun>('/focus/migrate'),
 }

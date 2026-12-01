@@ -1,4 +1,9 @@
-"""设置读写：SQLite KV + JSON，带默认值与白名单校验。"""
+"""设置读写：SQLite KV + JSON，带默认值与白名单校验。
+
+整个应用只有两项设置：
+- `list_id`：要读取的滴答清单 ID；填 `*` 表示遍历全部清单
+- `filter_tag`：只保留带这个标签的任务（空字符串表示不过滤）
+"""
 
 from __future__ import annotations
 
@@ -10,19 +15,13 @@ from sqlalchemy.orm import Session
 
 from app.models import Setting
 
+# list_id 的哨兵值：遍历账号下所有清单（滴答的「过滤器」在 Open API 里没有对应对象，
+# 跨清单 + 标签过滤是最接近的替代）
+ALL_LISTS = "*"
+
 DEFAULTS: dict[str, Any] = {
-    "sched_tags": ["sched"],
-    "plan_project_name": "⏱ 今日计划",
-    "default_daily_hours": 4.0,
-    "buffer_ratio": 0.8,
-    "infeasible_ratio": 1.0,
-    "max_task_day_hours": 3.0,
-    "min_slice_minutes": 30,
-    "horizon_days": 7,
-    "retention_days": 7,
-    "workday": ["09:00", "21:00"],
-    # unknown | progress_rw | progress_ro | no_progress（由探针脚本写入）
-    "progress_mode": "unknown",
+    "list_id": "",
+    "filter_tag": "",
 }
 
 
@@ -37,6 +36,8 @@ def seed(session: Session) -> None:
 def get_all(session: Session) -> dict[str, Any]:
     data = dict(DEFAULTS)
     for row in session.scalars(select(Setting)).all():
+        if row.key not in DEFAULTS:
+            continue
         try:
             data[row.key] = json.loads(row.value)
         except json.JSONDecodeError:
@@ -58,6 +59,8 @@ def update(session: Session, patch: dict[str, Any]) -> dict[str, Any]:
     for key, value in patch.items():
         if value is None or key not in DEFAULTS:
             continue
+        if isinstance(value, str):
+            value = value.strip()
         row = session.get(Setting, key)
         encoded = json.dumps(value, ensure_ascii=False)
         if row is None:
@@ -66,15 +69,3 @@ def update(session: Session, patch: dict[str, Any]) -> dict[str, Any]:
             row.value = encoded
     session.commit()
     return get_all(session)
-
-
-def scheduler_params(session: Session) -> dict[str, Any]:
-    """把设置翻译成调度器参数（分钟制）。"""
-    cfg = get_all(session)
-    return {
-        "buffer_ratio": float(cfg["buffer_ratio"]),
-        "infeasible_ratio": float(cfg["infeasible_ratio"]),
-        "min_slice_minutes": int(cfg["min_slice_minutes"]),
-        "max_task_day_minutes": int(float(cfg["max_task_day_hours"]) * 60),
-        "horizon_days": int(cfg["horizon_days"]),
-    }

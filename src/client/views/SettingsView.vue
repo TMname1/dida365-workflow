@@ -1,91 +1,121 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import { api } from '@/api'
-import type { AppSettings, AuthStatus, Health } from '@/api/types'
+import type { AppSettings, AuthStatus, ListItem } from '@/api/types'
 
-const health = ref<Health | null>(null)
+const form = reactive<AppSettings>({ list_id: '', filter_tag: '' })
 const auth = ref<AuthStatus | null>(null)
-const stats = ref<Record<string, number> | null>(null)
+const lists = ref<ListItem[]>([])
 const message = ref<string | null>(null)
+const errorRef = ref<string | null>(null)
 const busy = ref(false)
 
-const form = reactive<AppSettings>({
-  sched_tags: ['sched'],
-  plan_project_name: '⏱ 今日计划',
-  default_daily_hours: 4,
-  buffer_ratio: 0.8,
-  infeasible_ratio: 1,
-  max_task_day_hours: 3,
-  min_slice_minutes: 30,
-  horizon_days: 7,
-  retention_days: 7,
-  workday: ['09:00', '21:00'],
-  progress_mode: 'unknown',
+/** 与后端 settings_store.ALL_LISTS 一致：遍历账号下所有清单 */
+const ALL_LISTS = '*'
+
+const isAll = computed(() => form.list_id.trim() === ALL_LISTS)
+
+const openCount = computed(() => lists.value.filter((item) => !item.closed).length)
+const archivedCount = computed(() => lists.value.filter((item) => item.closed).length)
+
+const matched = computed(() => lists.value.find((item) => item.id === form.list_id.trim()))
+
+/** 填的是分组 ID 时，把这个分组下的清单列出来，省得用户对着 ID 发愣。 */
+const sameGroup = computed(() => {
+  const id = form.list_id.trim()
+  return id ? lists.value.filter((item) => item.group_id === id) : []
 })
 
-const tagsText = ref('sched')
+const listHint = computed<{ tone: 'ok' | 'warn'; text: string } | null>(() => {
+  if (isAll.value) {
+    return {
+      tone: 'ok',
+      text: `全部清单（跳过 ${archivedCount.value} 个已归档，共扫 ${openCount.value} 个），只保留带标签的任务`,
+    }
+  }
+  const id = form.list_id.trim()
+  if (!id || lists.value.length === 0) return null
+  if (matched.value) {
+    return matched.value.closed
+      ? {
+          tone: 'warn',
+          text: `清单「${matched.value.name}」已归档：单独选中仍会读取，选「全部清单」时会被跳过。`,
+        }
+      : { tone: 'ok', text: `清单「${matched.value.name}」` }
+  }
+  if (sameGroup.value.length > 0) {
+    const names = sameGroup.value.map((item) => item.name).join('、')
+    return {
+      tone: 'warn',
+      text: `这是分组（文件夹）的 ID，里面有 ${sameGroup.value.length} 个清单：${names}。滴答 API 只能按清单读取，请从下面选一个具体清单。`,
+    }
+  }
+  return {
+    tone: 'warn',
+    text: '这个 ID 不是清单。如果是从 #f/... 这种地址复制的，那属于分组或过滤器，不是清单；可以勾选下面的「读取全部清单」。',
+  }
+})
+
+async function loadLists() {
+  try {
+    lists.value = await api.lists()
+  } catch {
+    lists.value = []
+  }
+}
 
 async function load() {
-  const [healthRow, authRow, settingsRow] = await Promise.all([
-    api.health(),
-    api.authStatus(),
-    api.settings(),
-  ])
-  health.value = healthRow
-  auth.value = authRow
+  const [settingsRow, authRow] = await Promise.all([api.settings(), api.authStatus()])
   Object.assign(form, settingsRow)
-  tagsText.value = settingsRow.sched_tags.join(', ')
+  auth.value = authRow
+  if (authRow.token_ready) await loadLists()
+}
+
+function pickFromList(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value) form.list_id = value
+}
+
+function toggleAll(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  form.list_id = checked ? ALL_LISTS : ''
+}
+
+async function save() {
+  busy.value = true
+  errorRef.value = null
+  try {
+    Object.assign(form, await api.patchSettings({ ...form }))
+    message.value = '已保存，回「计划」页点「刷新」即可看到任务'
+  } catch (err) {
+    errorRef.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    busy.value = false
+  }
 }
 
 async function connect() {
   try {
     const { url } = await api.authorizeUrl()
     window.open(url, '_blank', 'noopener')
-    message.value = '已打开授权页，同意后回到这里刷新状态'
+    message.value = '已打开授权页，同意后回到这里点「刷新」'
   } catch {
-    message.value = '未配置 DIDA_CLIENT_ID / DIDA_CLIENT_SECRET，先填仓库根目录的 .env'
+    errorRef.value = '未配置 DIDA_CLIENT_ID / DIDA_CLIENT_SECRET，先填仓库根目录的 .env'
   }
 }
 
-async function sync() {
+async function refresh() {
   busy.value = true
+  errorRef.value = null
   message.value = null
   try {
-    stats.value = (await api.sync()) as unknown as Record<string, number>
-    message.value = `同步完成：新增 ${stats.value.created}、更新 ${stats.value.updated}、完成 ${stats.value.completed}`
-    await load()
+    const stats = await api.sync()
+    const skipped = stats.archived > 0 ? `（跳过 ${stats.archived} 个已归档）` : ''
+    message.value = `扫描 ${stats.lists} 个清单${skipped}，拉取 ${stats.fetched} 条，新增 ${stats.created}，更新 ${stats.updated}，不在范围跳过 ${stats.skipped}`
+    await loadLists()
   } catch (err) {
-    message.value = err instanceof Error ? err.message : '同步失败'
-  } finally {
-    busy.value = false
-  }
-}
-
-async function publish() {
-  busy.value = true
-  try {
-    const result = await api.publish()
-    message.value = `已写回滴答：新建 ${result.created} 条，跳过 ${result.skipped} 条`
-  } catch (err) {
-    message.value = err instanceof Error ? err.message : '写回失败'
-  } finally {
-    busy.value = false
-  }
-}
-
-async function save() {
-  busy.value = true
-  try {
-    const patch: Partial<AppSettings> = {
-      ...form,
-      sched_tags: tagsText.value
-        .split(',')
-        .map((tag) => tag.trim())
-        .filter(Boolean),
-    }
-    Object.assign(form, await api.patchSettings(patch))
-    message.value = '设置已保存'
+    errorRef.value = err instanceof Error ? err.message : '刷新失败'
   } finally {
     busy.value = false
   }
@@ -95,143 +125,119 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl px-8 py-8">
+  <div class="mx-auto max-w-2xl px-8 py-8">
     <header class="mb-6">
       <p class="text-[11px] tracking-[0.2em] text-mist-400">设置</p>
-      <h2 class="mt-1 text-2xl font-semibold text-mist-50">连接与规则</h2>
+      <h2 class="mt-1 text-2xl font-semibold text-mist-50">读哪些任务</h2>
     </header>
 
     <p
       v-if="message"
-      class="mb-4 rounded-xl border border-ink-600 bg-ink-800/60 px-4 py-3 text-xs text-mist-200"
+      class="mb-4 rounded-xl border border-mint-400/30 bg-mint-400/10 px-4 py-3 text-xs text-mint-300"
     >
       {{ message }}
     </p>
+    <p
+      v-if="errorRef"
+      class="mb-4 rounded-xl border border-rose-400/40 bg-rose-400/10 px-4 py-3 text-xs text-rose-400"
+    >
+      {{ errorRef }}
+    </p>
 
     <section class="rounded-2xl border border-ink-700/70 bg-ink-900/60 p-5">
-      <h3 class="text-sm font-medium text-mist-200">滴答清单</h3>
-      <div class="mt-3 grid gap-2 text-xs text-mist-400">
-        <p>应用凭证：{{ health?.dida_configured ? '已配置' : '未配置（.env）' }}</p>
-        <p>授权状态：{{ auth?.token_ready ? '已授权' : '未授权' }}</p>
-        <p class="break-all">回调地址：{{ auth?.redirect_uri }}</p>
-      </div>
-      <div class="mt-4 flex flex-wrap gap-2">
-        <button
-          class="rounded-lg bg-mint-400 px-4 py-2 text-xs font-medium text-ink-950 transition hover:bg-mint-300"
-          @click="connect"
-        >
-          去授权
-        </button>
-        <button
-          class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 hover:bg-ink-800 disabled:opacity-50"
-          :disabled="busy || !auth?.token_ready"
-          @click="sync"
-        >
-          拉取任务
-        </button>
-        <button
-          class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 hover:bg-ink-800 disabled:opacity-50"
-          :disabled="busy || !auth?.token_ready"
-          @click="publish"
-        >
-          写回今日计划
-        </button>
-      </div>
-    </section>
+      <label class="block">
+        <span class="text-[11px] text-mist-400">清单 ID</span>
+        <input
+          v-model="form.list_id"
+          :disabled="isAll"
+          :placeholder="isAll ? '全部清单' : '6b0a6ceee4b0a18c74d63bba'"
+          spellcheck="false"
+          class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 font-mono text-sm text-mist-50 outline-none placeholder:text-mist-400/40 focus:border-mint-400/60 disabled:text-mist-400 disabled:opacity-60"
+        />
+      </label>
 
-    <section class="mt-4 rounded-2xl border border-ink-700/70 bg-ink-900/60 p-5">
-      <h3 class="text-sm font-medium text-mist-200">排期规则</h3>
-      <div class="mt-4 grid gap-4 sm:grid-cols-2">
-        <label class="block">
-          <span class="text-[11px] text-mist-400">参与排期的标签（逗号分隔）</span>
-          <input
-            v-model="tagsText"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-        <label class="block">
-          <span class="text-[11px] text-mist-400">计划清单名称</span>
-          <input
-            v-model="form.plan_project_name"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-        <label class="block">
-          <span class="text-[11px] text-mist-400">默认每日可用（小时）</span>
-          <input
-            v-model.number="form.default_daily_hours"
-            type="number"
-            step="0.5"
-            min="0"
-            max="16"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm tnum text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-        <label class="block">
-          <span class="text-[11px] text-mist-400">日常缓冲比例（0.8 = 只排八成）</span>
-          <input
-            v-model.number="form.buffer_ratio"
-            type="number"
-            step="0.05"
-            min="0.3"
-            max="1"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm tnum text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-        <label class="block">
-          <span class="text-[11px] text-mist-400">单任务单日上限（小时）</span>
-          <input
-            v-model.number="form.max_task_day_hours"
-            type="number"
-            step="0.5"
-            min="0.5"
-            max="12"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm tnum text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-        <label class="block">
-          <span class="text-[11px] text-mist-400">排期视野（天）</span>
-          <input
-            v-model.number="form.horizon_days"
-            type="number"
-            min="1"
-            max="30"
-            class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm tnum text-mist-50 outline-none focus:border-mint-400/60"
-          />
-        </label>
-      </div>
+      <p
+        v-if="listHint"
+        class="mt-1 text-[11px]"
+        :class="listHint.tone === 'ok' ? 'text-mint-300' : 'text-flare-400'"
+      >
+        {{ listHint.text }}
+      </p>
+      <p v-else class="mt-1 text-[11px] text-mist-400">
+        打开滴答里那个清单，地址栏里的那串就是；注意分组（文件夹）的 ID 不是清单 ID。
+      </p>
 
-      <div class="mt-4 flex items-center justify-between">
+      <label class="mt-3 flex items-start gap-2 text-[11px] text-mist-300">
+        <input
+          type="checkbox"
+          class="mt-0.5 accent-mint-400"
+          :checked="isAll"
+          @change="toggleAll"
+        />
+        <span>
+          读取全部清单（跨清单，跳过已归档）
+          <span class="text-mist-400">
+            ——滴答的「过滤器」在 Open API 里没有对应对象，选这一项再填标签最接近。
+          </span>
+        </span>
+      </label>
+
+      <label v-if="lists.length > 0" class="mt-3 block">
+        <span class="text-[11px] text-mist-400">或从我的清单里选</span>
+        <select
+          :value="form.list_id"
+          class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none focus:border-mint-400/60"
+          @change="pickFromList"
+        >
+          <option value="">— 选择清单 —</option>
+          <option :value="ALL_LISTS">全部清单（{{ openCount }} 个，跳过已归档）</option>
+          <option v-for="item in lists" :key="item.id" :value="item.id">
+            {{ item.name }}{{ item.closed ? '（已归档）' : '' }}
+          </option>
+        </select>
+      </label>
+
+      <label class="mt-5 block">
+        <span class="text-[11px] text-mist-400">非今日标签</span>
+        <input
+          v-model="form.filter_tag"
+          placeholder="sched"
+          spellcheck="false"
+          class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none placeholder:text-mist-400/40 focus:border-mint-400/60"
+        />
+        <span class="mt-1 block text-[11px] text-mist-400">
+          今天到期和已逾期的任务都会列出来，不看标签；这一项只决定「非今日」里显示哪些未来任务。
+        </span>
+      </label>
+
+      <div class="mt-6 flex items-center justify-between">
         <p class="text-[11px] text-mist-400">
-          进度模式：{{ form.progress_mode }}（跑一次探针脚本会自动识别）
+          授权：{{ auth?.token_ready ? '已授权' : '未授权' }}
         </p>
         <button
-          class="rounded-lg bg-ink-700 px-4 py-2 text-xs text-mist-50 transition hover:bg-ink-600 disabled:opacity-50"
+          class="rounded-lg bg-mint-400 px-4 py-2 text-xs font-medium text-ink-950 transition hover:bg-mint-300 disabled:opacity-50"
           :disabled="busy"
           @click="save"
         >
-          保存设置
+          保存
         </button>
       </div>
     </section>
 
-    <section
-      class="mt-4 rounded-2xl border border-ink-700/70 bg-ink-900/40 p-5 text-xs text-mist-400"
-    >
-      <h3 class="mb-2 text-sm font-medium text-mist-200">第一次用？按这个顺序</h3>
-      <ol class="list-decimal space-y-1 pl-4">
-        <li>在仓库根目录 .env 填 DIDA_CLIENT_ID / DIDA_CLIENT_SECRET</li>
-        <li>
-          跑 <code class="text-mist-200">uv run python src/server/scripts/dida_auth.py</code> 授权
-        </li>
-        <li>
-          跑
-          <code class="text-mist-200">uv run python src/server/scripts/probe_dida.py --write</code>
-          确认进度模式
-        </li>
-        <li>在滴答里给要排期的任务打标签，然后点上面的「拉取任务」</li>
-        <li>去「任务与估时」补耗时，回首页看成生成的计划</li>
-      </ol>
-    </section>
+    <div class="mt-4 flex flex-wrap gap-2">
+      <button
+        class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 transition hover:bg-ink-800"
+        @click="connect"
+      >
+        去授权
+      </button>
+      <button
+        class="rounded-lg border border-ink-600 px-4 py-2 text-xs text-mist-200 transition hover:bg-ink-800 disabled:opacity-50"
+        :disabled="busy || !auth?.token_ready"
+        @click="refresh"
+      >
+        立即刷新
+      </button>
+    </div>
   </div>
 </template>

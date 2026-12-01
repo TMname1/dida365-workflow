@@ -18,8 +18,7 @@ onMounted(async () => {
 })
 
 const nav = [
-  { to: '/', label: '今日计划', icon: '◐' },
-  { to: '/tasks', label: '任务与估时', icon: '≡' },
+  { to: '/', label: '计划', icon: '◐' },
   { to: '/settings', label: '设置', icon: '⚙' },
 ]
 </script>

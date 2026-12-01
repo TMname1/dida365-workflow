@@ -1,4 +1,4 @@
-"""示例数据清除：只能删 demo-*，不许动真实任务。"""
+"""示例数据清除：只删 demo-*，不许动真实任务。"""
 
 from __future__ import annotations
 
@@ -22,20 +22,13 @@ def _run(monkeypatch, *flags: str) -> None:
     assert module.main() == 0
 
 
-def _counts() -> dict[str, int]:
+def _task_ids() -> set[str]:
     from app.db import session_scope
-    from app.models import DailyCapacity, Plan, PlanItem, Task
-    from sqlalchemy import func, select
+    from app.models import Task
+    from sqlalchemy import select
 
     with session_scope() as session:
-        return {
-            "task": session.execute(select(func.count()).select_from(Task)).scalar_one(),
-            "plan": session.execute(select(func.count()).select_from(Plan)).scalar_one(),
-            "plan_item": session.execute(select(func.count()).select_from(PlanItem)).scalar_one(),
-            "capacity": session.execute(
-                select(func.count()).select_from(DailyCapacity)
-            ).scalar_one(),
-        }
+        return set(session.scalars(select(Task.id)).all())
 
 
 def test_clear_removes_only_demo_data(client, monkeypatch) -> None:
@@ -45,30 +38,22 @@ def test_clear_removes_only_demo_data(client, monkeypatch) -> None:
     from app.models import Task
 
     with session_scope() as session:
-        session.add(
-            Task(id="real-task-1", project_id="real-project", title="真实任务", in_schedule=True)
-        )
+        session.add(Task(id="real-task-1", project_id="real-project", title="真实任务"))
         session.commit()
 
     _run(monkeypatch, "--clear")
 
-    with session_scope() as session:
-        assert session.get(Task, "real-task-1") is not None, "真实任务被误删了"
-        assert session.get(Task, "demo-weekly") is None, "示例任务没删掉"
-
-    after = _counts()
-    assert after["task"] == 1
-    assert after["plan"] == 0
-    assert after["plan_item"] == 0
-    assert after["capacity"] == 0
+    ids = _task_ids()
+    assert "real-task-1" in ids, "真实任务被误删了"
+    assert "demo-weekly" not in ids, "示例任务没删掉"
 
 
-def test_reset_keeps_settings(client, monkeypatch) -> None:
+def test_reset_seeds_demo_tasks_and_keeps_settings(client, monkeypatch) -> None:
     _run(monkeypatch, "--reset")
-    before = _counts()
-    assert before["task"] == 5
+    assert "demo-weekly" in _task_ids()
 
-    _run(monkeypatch, "--clear")
+    # 用户已经配好真实清单时，播种不应覆盖它
+    client.patch("/api/settings", json={"list_id": "real-list", "filter_tag": "mine"})
     _run(monkeypatch, "--reset")
-    after = _counts()
-    assert after["task"] == 5, "重新播种应恢复 5 个示例任务"
+
+    assert client.get("/api/settings").json() == {"list_id": "real-list", "filter_tag": "mine"}

@@ -41,7 +41,7 @@ def test_auth_callback_falls_back_to_self_when_origin_empty(client, monkeypatch)
 def test_settings_defaults_and_patch(client) -> None:
     resp = client.get("/api/settings")
     assert resp.status_code == 200
-    assert resp.json() == {"list_id": "", "filter_tag": ""}
+    assert resp.json() == {"list_id": "", "filter_tag": "", "focus_list_id": ""}
 
     resp = client.patch("/api/settings", json={"list_id": " 6b0a6b6bf9253c461373d6e9 "})
     assert resp.status_code == 200
@@ -49,7 +49,11 @@ def test_settings_defaults_and_patch(client) -> None:
     assert resp.json()["filter_tag"] == ""
 
     resp = client.patch("/api/settings", json={"filter_tag": "sched"})
-    assert resp.json() == {"list_id": "6b0a6b6bf9253c461373d6e9", "filter_tag": "sched"}
+    assert resp.json() == {
+        "list_id": "6b0a6b6bf9253c461373d6e9",
+        "filter_tag": "sched",
+        "focus_list_id": "",
+    }
 
 
 def test_tasks_empty_initially(client) -> None:

@@ -25,6 +25,10 @@ def client(tmp_path, monkeypatch):
     # 隔离 token 文件：否则真实授权过之后（data/token.json 存在），
     # 断言"未授权"的用例会随本机状态漂移。
     monkeypatch.setenv("TOKEN_FILE", str(tmp_path / "token.json"))
+    # 关掉 00:00 的专注迁移调度：TestClient 会进 lifespan，否则每个用例都起一个
+    # 睡到半夜的后台任务。
+    monkeypatch.setenv("FOCUS_CRON_ENABLED", "0")
+    monkeypatch.setenv("DIDA_WEB_TOKEN", "")
 
     from app.config import reload_settings
 

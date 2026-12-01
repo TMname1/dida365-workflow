@@ -56,4 +56,8 @@ def test_reset_seeds_demo_tasks_and_keeps_settings(client, monkeypatch) -> None:
     client.patch("/api/settings", json={"list_id": "real-list", "filter_tag": "mine"})
     _run(monkeypatch, "--reset")
 
-    assert client.get("/api/settings").json() == {"list_id": "real-list", "filter_tag": "mine"}
+    assert client.get("/api/settings").json() == {
+        "list_id": "real-list",
+        "filter_tag": "mine",
+        "focus_list_id": "",
+    }

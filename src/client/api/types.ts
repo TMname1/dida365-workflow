@@ -6,6 +6,9 @@ export interface PlanItem {
   hours: number
   reason: string
   status: 'planned' | 'in_progress' | 'done' | 'skipped' | 'cancelled'
+  locked: boolean
+  /** 状态标签，由后端按字段事实给出：published / locked / in_progress / done / frozen */
+  flags: string[]
   origin: string
   dida_task_id: string | null
 }
@@ -16,6 +19,18 @@ export interface DayPlan {
   limit_hours: number
   planned_hours: number
   status: string
+}
+
+export interface FutureItem {
+  task_id: string
+  title: string
+  hours: number
+  reason: string
+}
+
+export interface FutureDay {
+  date: string
+  items: FutureItem[]
 }
 
 export interface Unplanned {

@@ -3,6 +3,7 @@ import type {
   AppSettings,
   AuthStatus,
   CapacityRow,
+  FutureDay,
   Health,
   Plan,
   SyncStats,
@@ -22,6 +23,7 @@ export const api = {
   regenerate: (scope: 'all' | 'today' = 'all', force = false) =>
     http.post<Plan>('/plan/regenerate', { scope, force }),
   publish: () => http.post<{ created: number; skipped: number }>('/plan/publish'),
+  future: () => http.get<FutureDay[]>('/plan/future'),
   lockItem: (id: number) => http.post<{ id: number; locked: boolean }>(`/plan/items/${id}/lock`),
   setItemStatus: (id: number, status: string) =>
     http.post<{ id: number; status: string }>(`/plan/items/${id}/status?status=${status}`),

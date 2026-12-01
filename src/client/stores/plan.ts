@@ -3,10 +3,11 @@ import { computed, ref } from 'vue'
 
 import { api } from '@/api'
 import { ApiError, todayIso } from '@/api/http'
-import type { Plan } from '@/api/types'
+import type { FutureDay, Plan } from '@/api/types'
 
 export const usePlanStore = defineStore('plan', () => {
   const plan = ref<Plan | null>(null)
+  const futureDays = ref<FutureDay[]>([])
   const capacityHours = ref(3)
   const loading = ref(false)
   const error = ref<string | null>(null)
@@ -36,6 +37,7 @@ export const usePlanStore = defineStore('plan', () => {
       if ((plan.value?.version ?? 0) === 0) {
         plan.value = await api.regenerate('all')
       }
+      futureDays.value = await api.future()
     } catch (err) {
       fail(err)
     } finally {
@@ -70,6 +72,17 @@ export const usePlanStore = defineStore('plan', () => {
     try {
       await api.setItemStatus(id, 'done')
       plan.value = await api.regenerate('all')
+      futureDays.value = await api.future()
+    } catch (err) {
+      fail(err)
+    }
+  }
+
+  async function uncompleteItem(id: number) {
+    try {
+      await api.setItemStatus(id, 'planned')
+      plan.value = await api.regenerate('all')
+      futureDays.value = await api.future()
     } catch (err) {
       fail(err)
     }
@@ -77,6 +90,7 @@ export const usePlanStore = defineStore('plan', () => {
 
   return {
     plan,
+    futureDays,
     capacityHours,
     loading,
     error,
@@ -88,5 +102,6 @@ export const usePlanStore = defineStore('plan', () => {
     setCapacity,
     replanToday,
     completeItem,
+    uncompleteItem,
   }
 })

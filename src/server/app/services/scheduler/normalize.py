@@ -28,6 +28,7 @@ def normalize_task(task: TaskInput, *, grid: int = 30) -> NormalizedTask:
             remaining_minutes=0,
             spent_minutes=task.estimate_minutes or task.spent_minutes,
             remaining_source="done",
+            planned_minutes=task.planned_minutes,
         )
 
     if task.estimate_minutes is None:
@@ -39,6 +40,7 @@ def normalize_task(task: TaskInput, *, grid: int = 30) -> NormalizedTask:
             remaining_minutes=0,
             spent_minutes=task.spent_minutes,
             remaining_source="none",
+            planned_minutes=task.planned_minutes,
         )
 
     estimate = task.estimate_minutes
@@ -67,6 +69,7 @@ def normalize_task(task: TaskInput, *, grid: int = 30) -> NormalizedTask:
         remaining_minutes=remaining,
         spent_minutes=spent,
         remaining_source=source,
+        planned_minutes=task.planned_minutes,
     )
 
 

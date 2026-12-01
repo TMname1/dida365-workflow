@@ -104,6 +104,20 @@ def bulk_estimate(session: Session, items: list[dict]) -> int:
     return count
 
 
+CHECKOFF_SOURCE = "plan_checkoff"
+
+
+def checkoff_ref(task_id: str, day) -> str:
+    """勾选工时的幂等键。
+
+    刻意不用 `plan_item.id`：重排每换一版方案就会生成全新的 plan_item 行，
+    拿 id 当键的话，用户在重排之后再"取消完成"就冲正不到原来那笔账，
+    工时留在 spent 里，任务剩余被吃掉一块（表现为任务从今天列表里消失／重复出现）。
+    (任务, 日期) 在跨版本时是稳定的，同一天同一任务也只会有一项。
+    """
+    return f"{task_id}:{day.isoformat()}"
+
+
 def add_time_log(
     session: Session,
     *,
@@ -136,3 +150,63 @@ def add_time_log(
         task.synced_at = datetime.now()
     session.commit()
     return True
+
+
+def remove_time_log(session: Session, *, source: str, external_ref: str) -> bool:
+    """按 (source, external_ref) 精确冲正一笔工时。
+
+    计划项的"取消完成"走 `undo_checkoff`（它按任务+日期找，
+    能兼容换过版本的老流水）；这里留给键本来就稳定的场景。
+    """
+    log = session.scalars(
+        select(TimeLog).where(TimeLog.source == source, TimeLog.external_ref == external_ref)
+    ).first()
+    if log is None:
+        return False
+    task = session.get(Task, log.task_id)
+    if task is not None:
+        task.spent_minutes = max(0, task.spent_minutes - log.minutes)
+        task.synced_at = datetime.now()
+    session.delete(log)
+    session.commit()
+    return True
+
+
+def checkoff_item(session: Session, *, item) -> bool:
+    """勾选一项计划 = 记一笔工时（幂等键见 `checkoff_ref`）。"""
+    return add_time_log(
+        session,
+        task_id=item.task_id,
+        minutes=item.minutes,
+        source=CHECKOFF_SOURCE,
+        external_ref=checkoff_ref(item.task_id, item.plan_date),
+        occurred_on=item.plan_date,
+        note="计划项勾选",
+    )
+
+
+def undo_checkoff(session: Session, *, item) -> int:
+    """取消完成 = 冲正这一天的勾选工时，返回回扣的分钟数。
+
+    按 (任务, 日期) 找流水，而不是按某一行的 id：重排会换一版 plan_item，
+    用户点"取消完成"时手里的 id 已经是新版本的了，按 id 找必然落空，
+    工时就会一直挂在 spent 上（旧 bug）。同时兼容早期 `plan_item:<id>` 的记账格式。
+    """
+    logs = session.scalars(
+        select(TimeLog).where(
+            TimeLog.source == CHECKOFF_SOURCE,
+            TimeLog.task_id == item.task_id,
+            TimeLog.occurred_on == item.plan_date,
+        )
+    ).all()
+    if not logs:
+        return 0
+    total = sum(log.minutes for log in logs)
+    task = session.get(Task, item.task_id)
+    if task is not None:
+        task.spent_minutes = max(0, task.spent_minutes - total)
+        task.synced_at = datetime.now()
+    for log in logs:
+        session.delete(log)
+    session.commit()
+    return total

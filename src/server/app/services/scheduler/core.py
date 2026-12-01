@@ -4,7 +4,8 @@
 1. 先判可行性，再排；排的时候"已来不及"的任务允许吃满 100% 容量。
 2. 80% 是**上限**而不是配额：活少就排少，剩下的就是缓冲。
 3. 切片受三参数约束：最小切片、单任务单日上限、尽量连续天（从今天往后顺序填充）。
-4. 已发布/已完成/锁定的项冻结不动，新任务只能填剩余容量。
+4. 已发布/已完成/锁定的项冻结不动，新任务只能填剩余容量；
+   且冻结项所在的那一天不再给同一任务追加切片——一个任务一天最多一项。
 5. 每项都生成人类可读的 reason——可解释性比算法精度更重要。
 """
 
@@ -47,7 +48,7 @@ def _slack_days(task: NormalizedTask, params: Params, avg_daily: float) -> int:
     if task.due is None:
         return 10**6
     deadline_days = max(1, (task.due - params.today).days + 1)
-    need_days = math.ceil(task.remaining_minutes / avg_daily) if avg_daily > 0 else 999
+    need_days = math.ceil(task.effective_remaining / avg_daily) if avg_daily > 0 else 999
     return deadline_days - need_days
 
 
@@ -62,7 +63,7 @@ def _order(
             t.due or date.max,  # 1. deadline 近的先
             _slack_days(t, params, avg_daily),  # 2. 更紧张的先
             -t.priority,  # 3. 优先级高的先
-            t.remaining_minutes,  # 4. 快的先收口
+            t.effective_remaining,  # 4. 快的先收口
             t.task_id,  # 5. 兜底，保证全序
         ),
     )
@@ -86,28 +87,60 @@ def _reason(
     slack: int,
     impossible: bool = False,
 ) -> str:
+    # 展示"还要新排多少"，而不是"总共还剩多少"：只重排今天时两者可能差一截
+    rem = _fmt(task.effective_remaining)
     if task.due is None:
-        return f"无截止 · 剩余 {_fmt(task.remaining_minutes)} · 填充剩余容量"
+        return f"无截止 · 剩余 {rem} · 填充剩余容量"
     overdue = (params.today - task.due).days > 0
     if overdue:
-        return f"已逾期 {overdue} 天 · 剩余 {_fmt(task.remaining_minutes)} · 优先消化"
+        return f"已逾期 {overdue} 天 · 剩余 {rem} · 优先消化"
     if late:
-        return (
-            f"{task.due:%m/%d} 截止 · 剩余 {_fmt(task.remaining_minutes)} · "
-            f"截止前容量不足，已排至截止后"
-        )
+        return f"{task.due:%m/%d} 截止 · 剩余 {rem} · 截止前容量不足，已排至截止后"
     if impossible:
-        return (
-            f"{task.due:%m/%d} 截止 · 剩余 {_fmt(task.remaining_minutes)} · 已来不及，按满容量推进"
-        )
+        return f"{task.due:%m/%d} 截止 · 剩余 {rem} · 已来不及，按满容量推进"
     if urgent:
-        return (
-            f"{task.due:%m/%d} 截止 · 剩余 {_fmt(task.remaining_minutes)} · 时间刚好，今日必须收口"
-        )
-    return (
-        f"{task.due:%m/%d} 截止 · 剩余 {_fmt(task.remaining_minutes)} · "
-        f"松弛 {slack} 天，按 80% 容量推进"
-    )
+        return f"{task.due:%m/%d} 截止 · 剩余 {rem} · 时间刚好，今日必须收口"
+    return f"{task.due:%m/%d} 截止 · 剩余 {rem} · 松弛 {slack} 天，按 80% 容量推进"
+
+
+def _freeze_flags(prev: PreviousItem, freeze_days: tuple[date, ...]) -> tuple[str, ...]:
+    """这一项为什么不动。界面徽章直接用这份事实，不要在前端从 origin 反推原因。"""
+    flags: list[str] = []
+    if prev.published:
+        flags.append("published")
+    if prev.locked:
+        flags.append("locked")
+    if prev.status == "in_progress":
+        flags.append("in_progress")
+    elif prev.status == "done":
+        flags.append("done")
+    if not flags and prev.day in freeze_days:
+        flags.append("frozen")
+    return tuple(flags)
+
+
+_FREEZE_TEXT = {
+    "published": "已写回滴答",
+    "locked": "已锁定",
+    "in_progress": "进行中，保留原有时长",
+    "done": "已完成",
+    "frozen": "今日不重排",
+}
+
+
+def _freeze_reason(flags: tuple[str, ...], prev_reason: str = "") -> str:
+    """冻结项的原因文本。
+
+    已发布/已完成/进行中这几类，本质是"状态变了"，标签本身就够说明；
+    但"仅锁定"这类没有独立状态的事，应保留它上一版原有的调度原因
+    （截止/剩余/松弛），否则锁定再重排，用户就看不到这项为什么排在这里了。
+    """
+    # 若上一版有实质的调度原因，优先保留；"已锁定"只作为徽章展示，不覆盖原因。
+    if prev_reason:
+        return prev_reason
+    if not flags:
+        return "本轮不动"
+    return " · ".join(_FREEZE_TEXT.get(f, f) for f in flags)
 
 
 def _hash(payload: dict) -> str:
@@ -136,24 +169,42 @@ def schedule(
 
     # —— 第一步：冻结上一版中不可动的项 ——
     protected_remaining: dict[str, int] = {}
+    # 已完成项占住的 (任务, 日期) 格子：同一天不再给这个任务派第二条。
+    # 已完成代表"这段活今天收口了"，剩下的排到后面的日子；
+    # 否则列表里会并列出现"已完成 1h"和"待做 2h"两行同样的标题（用户眼里的重复）。
+    # planned/in_progress 的冻结项不在此列：那是同一段活的续排，本来就该补。
+    taken: set[tuple[str, date]] = set()
     for prev in previous:
-        frozen = prev.locked or prev.status in params.protected_statuses or prev.day in freeze_days
+        # 冻结按"项"判断，不按"天"：勾选一项不该让今天所有项都锁死。
+        frozen = (
+            prev.locked
+            or prev.published
+            or prev.status in params.protected_statuses
+            or prev.day in freeze_days
+        )
         if not frozen or prev.day < params.today or prev.day not in used:
             continue
+        flags = _freeze_flags(prev, freeze_days)
         item = PlannedItem(
             task_id=prev.task_id,
             day=prev.day,
             minutes=prev.minutes,
-            slice_index=0,
-            reason="已发布/已完成，锁定不动",
+            slice_index=prev.slice_index,
+            reason=_freeze_reason(flags, prev.reason),
             origin="frozen",
+            status=prev.status,
+            locked=prev.locked,
+            flags=flags,
         )
         items.append(item)
         seq_of[id(item)] = seq
         seq += 1
         used[prev.day] += prev.minutes
-        # 进行中的项还没记账，需要从剩余里扣；已完成的不扣（spent 已包含）
-        if prev.status == "in_progress":
+        if prev.status == "done":
+            taken.add((prev.task_id, prev.day))
+        # 冻结项占用的分钟必须从剩余里扣掉，否则同一份工时会被再排一次。
+        # 已完成的不扣（spent 里已经有这笔账）；planned/in_progress 都还没记账。
+        if prev.status in ("planned", "in_progress"):
             protected_remaining[prev.task_id] = (
                 protected_remaining.get(prev.task_id, 0) + prev.minutes
             )
@@ -170,7 +221,12 @@ def schedule(
 
     for task in ordered:
         remaining = task.remaining_minutes - protected_remaining.get(task.task_id, 0)
+        if task.planned_minutes > 0:
+            # 只重排今天时，未来几天已占的分钟要扣掉，否则会重复安排
+            remaining -= task.planned_minutes
         if remaining <= 0:
+            # 剩余已经被"今天之后"排满了：这是正常状态，不是失败。
+            # 不要塞进 unplanned（那块叫"排不进去的"），任务在后续日子的计划里看得见。
             continue
         slack = _slack_days(task, params, avg_daily)
         # 关键判定：如果"截止前所有可用容量"都不比剩余工时多，
@@ -197,9 +253,10 @@ def schedule(
                 if phase == 0:
                     if task.due is None or day.day > task.due:
                         continue
-                else:
-                    if task.due is not None and day.day <= task.due:
-                        continue  # 第二阶段只处理"截止之后"的兜底
+                elif task.due is not None and day.day <= task.due:
+                    continue  # 第二阶段只处理"截止之后"的兜底
+                if (task.task_id, day.day) in taken:
+                    continue  # 这一天已经有一项被冻结住了，不再追加第二条
                 limit = _day_limit(day, params, urgent)
                 free = limit - used[day.day]
                 if free <= 0:
@@ -348,7 +405,12 @@ def replan_today(
     future_minutes_by_task: dict[str, int] | None = None,
     previous_today: tuple[PreviousItem, ...] = (),
 ) -> ScheduleOutput:
-    """只重排今天：未来已排的分钟数从剩余里扣掉，避免重复安排。"""
+    """只重排今天：未来已排的分钟数从剩余里扣掉，避免重复安排。
+
+    注意"已占位"必须走 `planned_minutes`，不能并进 `spent_minutes`：
+    spent 会在 normalize 里被 estimate 截断，混用等于把剩余抹成 0，
+    任务就会从今天的列表里凭空消失（历史 bug）。
+    """
     future = future_minutes_by_task or {}
     adjusted = [
         TaskInput(
@@ -357,10 +419,10 @@ def replan_today(
             due=t.due,
             priority=t.priority,
             estimate_minutes=t.estimate_minutes,
-            spent_minutes=t.spent_minutes
-            + future.get(t.task_id, 0),  # 用"已占位"折算，等价于减少剩余
+            spent_minutes=t.spent_minutes,
             progress=t.progress,
             status=t.status,
+            planned_minutes=future.get(t.task_id, 0),
         )
         for t in tasks
     ]

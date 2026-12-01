@@ -26,14 +26,15 @@ def check_feasibility(
     days: list[DayCapacity],
     params: Params,
 ) -> Feasibility:
-    active = [t for t in tasks if t.remaining_minutes > 0]
+    # 用 effective_remaining：已排在视野之外（只排今天时的未来几天）的分钟不算缺口
+    active = [t for t in tasks if t.effective_remaining > 0]
     if not active:
         return Feasibility(ok=True, advice="")
 
     if not days:
         return Feasibility(
             ok=False,
-            shortfall_minutes=sum(t.remaining_minutes for t in active),
+            shortfall_minutes=sum(t.effective_remaining for t in active),
             advice="视野内没有任何可用时间，所有任务都无法排入",
         )
 
@@ -54,7 +55,7 @@ def check_feasibility(
     cumulative_remaining = 0
     for bucket_day in sorted(buckets):
         group = sorted(buckets[bucket_day], key=lambda t: (t.due or date.max, t.task_id))
-        cumulative_remaining += sum(t.remaining_minutes for t in group)
+        cumulative_remaining += sum(t.effective_remaining for t in group)
 
         if bucket_day > horizon_end:
             # 超出排期视野，无法判断，按可排处理
@@ -92,10 +93,12 @@ def _pick_affected(
     ordered_tasks: list[NormalizedTask], by_day: date, all_tasks: list[NormalizedTask]
 ) -> tuple[str, ...]:
     """挑出"顺延代价最小"的任务：deadline 最晚、剩余工时最小的几个。"""
-    candidates = [t for t in all_tasks if t.remaining_minutes > 0 and (t.due or date.max) <= by_day]
+    candidates = [
+        t for t in all_tasks if t.effective_remaining > 0 and (t.due or date.max) <= by_day
+    ]
     if not candidates:
-        candidates = [t for t in all_tasks if t.remaining_minutes > 0]
-    candidates.sort(key=lambda t: (t.due or date.max, t.remaining_minutes))
+        candidates = [t for t in all_tasks if t.effective_remaining > 0]
+    candidates.sort(key=lambda t: (t.due or date.max, t.effective_remaining))
     return (
         tuple(t.task_id for t in candidates[-2:])
         if len(candidates) > 1

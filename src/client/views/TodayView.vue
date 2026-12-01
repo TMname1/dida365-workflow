@@ -9,7 +9,8 @@ import { humanDate } from '@/api/http'
 import { usePlanStore } from '@/stores/plan'
 
 const store = usePlanStore()
-const { plan, capacityHours, plannedHours, loading, error, notice } = storeToRefs(store)
+const { plan, futureDays, capacityHours, plannedHours, loading, error, notice } =
+  storeToRefs(store)
 
 const riskLabel = computed(() => {
   const level = plan.value?.risk_level
@@ -18,9 +19,7 @@ const riskLabel = computed(() => {
   return ''
 })
 
-const remainingDays = computed(() =>
-  (plan.value?.days ?? []).filter((day) => day.planned_hours > 0).slice(0, 4),
-)
+const remainingDays = computed(() => futureDays.value.slice(0, 7))
 
 async function lock(id: number) {
   await api.lockItem(id)
@@ -109,6 +108,7 @@ onMounted(store.load)
             :key="item.id ?? item.task_id + item.date"
             :item="item"
             @done="store.completeItem"
+            @undo="store.uncompleteItem"
             @lock="lock"
           />
         </ul>
@@ -143,18 +143,25 @@ onMounted(store.load)
         </section>
 
         <section v-if="remainingDays.length > 0">
-          <h3 class="mb-3 text-sm font-medium text-mist-200">接下来几天</h3>
-          <div class="grid grid-cols-2 gap-2 lg:grid-cols-2">
+          <h3 class="mb-3 text-sm font-medium text-mist-200">接下来 7 天</h3>
+          <div class="space-y-2">
             <div
               v-for="day in remainingDays"
               :key="day.date"
               class="rounded-xl border border-ink-700/70 bg-ink-900/40 px-3 py-2.5"
             >
               <p class="text-[11px] text-mist-400">{{ day.date.slice(5) }}</p>
-              <p class="mt-0.5 text-sm tnum text-mist-50">
-                {{ day.planned_hours.toFixed(1) }}
-                <span class="text-mist-400">/ {{ day.capacity_hours.toFixed(1) }}h</span>
-              </p>
+              <ul v-if="day.items.length > 0" class="mt-1.5 space-y-1">
+                <li
+                  v-for="row in day.items"
+                  :key="row.task_id"
+                  class="flex items-center justify-between gap-2 text-xs"
+                >
+                  <span class="min-w-0 truncate text-mist-200">{{ row.title }}</span>
+                  <span class="shrink-0 tnum text-mist-400">{{ row.hours.toFixed(1) }}h</span>
+                </li>
+              </ul>
+              <p v-else class="mt-1 text-xs text-mist-400">暂无安排</p>
             </div>
           </div>
         </section>

@@ -2,7 +2,9 @@
 
 Open API 没有"分组/文件夹"的概念，只能枚举清单；
 分组 ID 在这里表现为若干清单共用的 `group_id`，前端据此提示用户别填错。
-`closed` 就是滴答里的"已归档"：全清单模式会跳过它们。
+
+已归档（`closed`）的清单**不返回**：选不了、也用不上——
+同步时「全部清单」模式本来就会跳过它们，单独选一个归档清单没有意义。
 """
 
 from __future__ import annotations
@@ -23,9 +25,7 @@ def list_projects() -> list[dict]:
             "id": project.get("id", ""),
             "name": project.get("name", ""),
             "group_id": project.get("groupId"),
-            # 已归档（关闭）的清单：选「全部清单」时会被跳过
-            "closed": bool(project.get("closed")),
         }
         for project in projects
-        if project.get("id")
+        if project.get("id") and not project.get("closed")
     ]

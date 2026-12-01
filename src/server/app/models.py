@@ -2,7 +2,9 @@
 
 约定：
 - 时间字段一律使用 **本地日期(local_date)** 语义，时区折算在 dida 层完成。
-- 只保留"镜像滴答任务 + 一条同步日志"两张业务表。
+- 业务表三张：镜像滴答任务、同步日志、专注记录迁移台账。
+
+注意：`DateTime` 列一律存 **naive 本地时间**。SQLite 存 tz-aware 值后回读解析会失败。
 """
 
 from __future__ import annotations
@@ -81,3 +83,44 @@ class SyncLog(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     stats: Mapped[dict | None] = mapped_column(JSON)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class FocusMigration(Base):
+    """一对「开始/结束」任务 → 一条专注记录的迁移台账。
+
+    这张表只做两件事：**幂等**（同一个 start_task_id 只处理一次）和**追溯**
+    （删错了还知道原本是哪两条任务）。
+
+    状态机（顺序不可颠倒：专注记录写成功才允许删任务）：
+
+        pending ──add 成功──▶ recorded ──两条都删成功──▶ done
+           │                      │
+           └── add 失败 ──▶ failed └── 删除失败 ──▶ 停在 recorded，次日只补删
+    """
+
+    __tablename__ = "focus_migration"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    # 配对的两条任务 id：起始那条做唯一键，保证一对只会入账一次
+    start_task_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    end_task_id: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    start_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)  # naive 本地时间
+    end_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+    # 我们自己生成的 24 位 hex，重试时复用，用于识别"写了但没落库"
+    focus_id: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
+
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )

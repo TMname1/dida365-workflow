@@ -1,8 +1,9 @@
 """设置读写：SQLite KV + JSON，带默认值与白名单校验。
 
-整个应用只有两项设置：
+应用一共三项设置：
 - `list_id`：要读取的滴答清单 ID；填 `*` 表示遍历全部清单
 - `filter_tag`：只保留带这个标签的任务（空字符串表示不过滤）
+- `focus_list_id`：放「开始/结束」成对任务的清单，00:00 自动转成专注记录
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ ALL_LISTS = "*"
 DEFAULTS: dict[str, Any] = {
     "list_id": "",
     "filter_tag": "",
+    "focus_list_id": "",
 }
 
 

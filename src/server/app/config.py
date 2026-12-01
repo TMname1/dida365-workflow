@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     # token 落盘位置（refresh_token 可能轮换，故不写回 .env）
     token_file: str = "data/token.json"
 
+    # 网页版私有 API 的 Cookie：浏览器里那个 t= 的值。
+    # 官方 Open API 没有专注记录接口，写专注记录只能走这条路。
+    dida_web_token: str = ""
+
+    # 每天 00:00 的「任务配对 → 专注记录」自动迁移
+    focus_cron_enabled: bool = True
+    focus_min_minutes: int = 1  # 短于这个时长的配对视为误配，跳过
+    focus_max_minutes: int = 720  # 长于这个时长（12h）视为跨天误配，跳过
+
     # 前端构建产物，存在时由 FastAPI 直接托管（单端口模式）
     static_dir: str = "dist"
 
@@ -55,6 +64,10 @@ class Settings(BaseSettings):
     @property
     def dida_configured(self) -> bool:
         return bool(self.dida_client_id and self.dida_client_secret)
+
+    @property
+    def dida_web_configured(self) -> bool:
+        return bool(self.dida_web_token.strip())
 
 
 @lru_cache

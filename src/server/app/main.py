@@ -13,11 +13,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, health, lists, settings, sync, tasks
+from app.api import auth, focus, health, lists, settings, sync, tasks
 from app.config import get_settings
 from app.db import init_engine, session_scope
 from app.errors import AppError, app_error_handler
-from app.services import settings_store
+from app.services import scheduler, settings_store
 
 
 @asynccontextmanager
@@ -25,7 +25,11 @@ async def lifespan(_app: FastAPI):
     init_engine()
     with session_scope() as session:
         settings_store.seed(session)
-    yield
+    scheduler.start_scheduler()
+    try:
+        yield
+    finally:
+        await scheduler.stop_scheduler()
 
 
 def create_app() -> FastAPI:
@@ -43,7 +47,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    for module in (health, settings, tasks, lists, auth, sync):
+    for module in (health, settings, tasks, lists, auth, sync, focus):
         app.include_router(module.router, prefix="/api")
 
     _mount_static(app)

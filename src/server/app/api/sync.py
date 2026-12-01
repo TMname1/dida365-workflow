@@ -21,7 +21,10 @@ def run_sync(db: DbSession, trigger: str = "manual") -> SyncStatsOut:
 
 @router.get("/status")
 def sync_status(db: DbSession) -> dict:
-    row = db.scalars(select(SyncLog).order_by(SyncLog.id.desc())).first()
+    # 专注记录迁移也写 sync_log（trigger 以 focus 开头），不能让它挤掉"上次同步"
+    row = db.scalars(
+        select(SyncLog).where(SyncLog.trigger.not_like("focus%")).order_by(SyncLog.id.desc())
+    ).first()
     if row is None:
         return {"status": "never"}
     return {

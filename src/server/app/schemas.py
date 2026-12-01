@@ -101,6 +101,9 @@ class PlanItemOut(BaseModel):
     hours: float
     reason: str
     status: str
+    locked: bool = False
+    # 状态标签（published / locked / in_progress / done / frozen），由后端按字段事实给出
+    flags: list[str] = []
     origin: str
     dida_task_id: str | None = None
 

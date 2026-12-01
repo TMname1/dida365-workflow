@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     dida_client_secret: str = ""
     dida_redirect_uri: str = "http://127.0.0.1:8000/api/auth/callback"
 
+    # 授权完成后的回跳地址。
+    # 开发期是 vite 的 5173，回调（8000）拿到的相对 "/" 会把浏览器带到后端端口，
+    # 而后端托管的是 dist/（可能过期）——那样"授权完就看到旧界面"。
+    # 留空则回跳自身 origin，适用于 FastAPI 单端口托管的生产模式。
+    frontend_origin: str = "http://127.0.0.1:5173"
+
     app_db_path: str = "data/app.db"
     app_tz: str = "Asia/Shanghai"
     app_work_start: str = "09:00"

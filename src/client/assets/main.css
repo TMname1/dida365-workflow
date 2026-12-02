@@ -40,6 +40,13 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 天数输入框用不到上下箭头，留着只会挡住数字 */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 input[type='range'] {
   accent-color: var(--color-mint-400);
 }

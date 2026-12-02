@@ -55,18 +55,7 @@ export const useTodayStore = defineStore('today', () => {
 
   const day = todayIso()
 
-  /** 今天到期 + 已逾期（都不看标签）。 */
-  const todayTasks = computed(() =>
-    tasks.value.filter((task) => task.due !== null && task.due <= day),
-  )
-  /** 其余：未来的、或没有到期日但带标签的。 */
-  const laterTasks = computed(() =>
-    tasks.value.filter((task) => !(task.due !== null && task.due <= day)),
-  )
-
-  const doneCount = computed(
-    () => tasks.value.filter((task) => doneIds.value.has(task.id)).length,
-  )
+  const doneCount = computed(() => tasks.value.filter((task) => doneIds.value.has(task.id)).length)
 
   function isDone(id: string): boolean {
     return doneIds.value.has(id)
@@ -126,8 +115,6 @@ export const useTodayStore = defineStore('today', () => {
     error,
     doneCount,
     day,
-    todayTasks,
-    laterTasks,
     isDone,
     toggle,
     load,

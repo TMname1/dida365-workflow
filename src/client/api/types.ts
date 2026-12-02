@@ -80,7 +80,8 @@ export interface FocusPreview {
 export interface FocusStats {
   pairs: number
   recorded: number
-  deleted: number
+  /** 被标记完成的任务条数（不删除，只是完成） */
+  completed: number
   skipped: number
   failed: number
 }

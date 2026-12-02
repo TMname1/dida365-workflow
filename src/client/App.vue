@@ -18,7 +18,7 @@ onMounted(async () => {
 })
 
 const nav = [
-  { to: '/', label: '计划', icon: '◐' },
+  { to: '/', label: '待办', icon: '◐' },
   { to: '/settings', label: '设置', icon: '⚙' },
 ]
 </script>
@@ -28,7 +28,7 @@ const nav = [
     <aside class="flex w-56 shrink-0 flex-col border-r border-ink-700/70 px-4 py-6">
       <div class="mb-8 px-2">
         <p class="text-[11px] tracking-[0.28em] text-mist-400">DAILY SCHEDULER</p>
-        <h1 class="mt-1 text-lg font-semibold text-mist-50">今日做什么</h1>
+        <h1 class="mt-1 text-lg font-semibold text-mist-50">待办</h1>
       </div>
 
       <nav class="flex flex-col gap-1">

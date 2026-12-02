@@ -13,12 +13,17 @@ from app.api.deps import DbSession
 from app.config import get_settings
 from app.models import FocusMigration, SyncLog
 from app.schemas import (
+    FocusEntryIn,
+    FocusEntryOut,
+    FocusOpenTasksOut,
+    FocusPairCreatedOut,
+    FocusPairIn,
     FocusPreviewOut,
     FocusRowOut,
     FocusRunOut,
     FocusStatusOut,
 )
-from app.services import focus, settings_store
+from app.services import focus, focus_records, settings_store
 
 router = APIRouter(prefix="/focus", tags=["focus"])
 
@@ -63,3 +68,24 @@ def focus_status(db: DbSession) -> FocusStatusOut:
             for row in recent
         ],
     )
+
+
+# —— 时间记录：手动建任务 / 给落单任务补配对 ——
+# 只建任务，不写专注记录：真正的合并交给 00:00 那一轮（或设置页的「立即执行」）。
+
+
+@router.get("/tasks", response_model=FocusOpenTasksOut)
+def list_open_tasks() -> FocusOpenTasksOut:
+    return FocusOpenTasksOut(**focus_records.list_open_tasks())
+
+
+@router.post("/tasks", response_model=FocusEntryOut)
+def create_focus_task(body: FocusEntryIn) -> FocusEntryOut:
+    return FocusEntryOut(
+        **focus_records.create_entry(title=body.title, content=body.content, due=body.due)
+    )
+
+
+@router.post("/tasks/{task_id}/pair", response_model=FocusPairCreatedOut)
+def pair_focus_task(task_id: str, body: FocusPairIn) -> FocusPairCreatedOut:
+    return FocusPairCreatedOut(**focus_records.pair_entry(task_id=task_id, due=body.due))

@@ -2,7 +2,7 @@
 
 约定：
 - 时间字段一律使用 **本地日期(local_date)** 语义，时区折算在 dida 层完成。
-- 业务表三张：镜像滴答任务、同步日志、专注记录迁移台账。
+- 业务表四张：镜像滴答任务、任务级显示阈值、同步日志、专注记录迁移台账。
 
 注意：`DateTime` 列一律存 **naive 本地时间**。SQLite 存 tz-aware 值后回读解析会失败。
 """
@@ -67,6 +67,23 @@ class Task(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
     synced_at: Mapped[datetime | None] = mapped_column(DateTime)
     raw: Mapped[dict | None] = mapped_column(JSON)
+
+
+class TaskPref(Base):
+    """任务级的「还剩几天才显示」配置。
+
+    单独一张表，不往 `task` 上加列：`task` 是滴答镜像，同步会重写、任务消失会被标删；
+    配置按 task id 存在这里，任务回来时配置还在，任务真没了也不会串到别的任务上。
+    `reveal_days is NULL` 或没有这一行 = 不折叠，一直显示。
+    """
+
+    __tablename__ = "task_pref"
+
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    reveal_days: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class SyncLog(Base):

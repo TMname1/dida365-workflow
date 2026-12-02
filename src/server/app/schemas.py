@@ -14,6 +14,20 @@ class HealthOut(BaseModel):
     version: str
 
 
+class LoginIn(BaseModel):
+    """单用户登录：账号密码来自 .env，不在数据库里。"""
+
+    username: str
+    password: str
+
+
+class MeOut(BaseModel):
+    """当前登录态。未登录时 authenticated=False，前端据此跳登录页。"""
+
+    authenticated: bool
+    username: str | None = None
+
+
 class SettingsOut(BaseModel):
     """三项设置：读哪个清单、过滤哪个标签、哪个清单放专注配对任务。"""
 
@@ -37,6 +51,26 @@ class TaskOut(BaseModel):
     status: int
     tags: list[str]
     is_all_day: bool
+    # 「还剩 N 天起才显示」；None = 不折叠，一直显示
+    reveal_days: int | None = None
+
+
+class TaskDetailOut(BaseModel):
+    """聚焦某个任务时返回的详细描述；`content=None` = 滴答里没写描述。"""
+
+    id: str
+    content: str | None = None
+
+
+class TaskRevealIn(BaseModel):
+    """PUT 的请求体：必须显式给出字段（null 表示清除阈值）。"""
+
+    reveal_days: int | None
+
+
+class TaskRevealOut(BaseModel):
+    task_id: str
+    reveal_days: int | None = None
 
 
 class SyncStatsOut(BaseModel):
@@ -111,3 +145,55 @@ class FocusStatusOut(BaseModel):
     web_token_ready: bool = False
     focus_list_id: str = ""
     recent: list[FocusRowOut] = []
+
+
+# —— 时间记录：手动建任务 / 补配对 ——
+
+
+class FocusOpenTaskOut(BaseModel):
+    """专注清单里落单的一条任务（同名任务两两配对之后剩下的那条）。"""
+
+    task_id: str
+    title: str
+    due: datetime
+    content: str = ""
+    is_all_day: bool = False
+
+
+class FocusOpenTasksOut(BaseModel):
+    list_id: str
+    list_name: str
+    min_minutes: int
+    max_minutes: int
+    now: datetime
+    tasks: list[FocusOpenTaskOut]
+
+
+class FocusEntryIn(BaseModel):
+    """新建任务：`due` 只能是今天（带不带时区都行，后端按本地时区解释）。"""
+
+    title: str
+    content: str = ""
+    due: datetime
+
+
+class FocusEntryOut(BaseModel):
+    task_id: str
+    title: str
+    due: datetime
+
+
+class FocusPairIn(BaseModel):
+    due: datetime
+
+
+class FocusPairCreatedOut(BaseModel):
+    """补完配对后的结果：新任务 + 这一对最终会写成的专注记录。"""
+
+    created: FocusEntryOut
+    title: str
+    start_at: datetime
+    end_at: datetime
+    minutes: int
+    # True = 结束时间还没到，要等下一轮（明天 00:00）才会合并成专注记录
+    will_wait: bool = False

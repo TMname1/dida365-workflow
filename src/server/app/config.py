@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     app_db_path: str = "data/app.db"
     app_tz: str = "Asia/Shanghai"
 
+    # —— 登录（单用户）——
+    # 账号密码只认 .env。两者任一为空 → 登录接口一律拒绝（fail closed），
+    # 避免"忘了配置反而变成谁都能进"。
+    auth_username: str = ""
+    auth_password: str = ""
+    # 走 HTTPS 反代（如 nginx / Caddy）时设为 true，Cookie 才会带 Secure
+    auth_cookie_secure: bool = False
+
     # token 落盘位置（refresh_token 可能轮换，故不写回 .env）
     token_file: str = "data/token.json"
 
@@ -64,6 +72,10 @@ class Settings(BaseSettings):
     @property
     def dida_configured(self) -> bool:
         return bool(self.dida_client_id and self.dida_client_secret)
+
+    @property
+    def auth_configured(self) -> bool:
+        return bool(self.auth_username.strip() and self.auth_password)
 
     @property
     def dida_web_configured(self) -> bool:

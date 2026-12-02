@@ -2,22 +2,37 @@
 
 开发期：vite 5173 + uvicorn 8000，走 vite proxy；
 生产期：FastAPI 直接托管 dist/（单端口）。
+
+所有 /api 接口默认要求登录（见 require_login），只有 login/logout/me 例外。
 """
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, focus, health, lists, settings, sync, tasks
+from app.api import auth, focus, health, lists, login, settings, sync, tasks
 from app.config import get_settings
 from app.db import init_engine, session_scope
 from app.errors import AppError, app_error_handler
-from app.services import scheduler, settings_store
+from app.services import scheduler, sessions, settings_store
+
+# 不需要登录就能访问的路径（带 /api 前缀）。
+# 注意 /api/auth/callback 不在里面：授权回跳发生在已登录的浏览器里，Cookie 会带上。
+PUBLIC_PATHS = frozenset({"/api/login", "/api/logout", "/api/me"})
+
+# 接口文档也保护起来：它会把所有路由结构列出来，不登录没必要看到。
+PROTECTED_EXTRA = frozenset({"/docs", "/redoc", "/openapi.json"})
+
+
+def _needs_login(path: str) -> bool:
+    if path in PUBLIC_PATHS:
+        return False
+    return path.startswith("/api") or path in PROTECTED_EXTRA
 
 
 @asynccontextmanager
@@ -36,6 +51,21 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Daily Task Scheduler", version=health.VERSION, lifespan=lifespan)
     app.add_exception_handler(AppError, app_error_handler)
 
+    # 顺序有讲究：后注册的中间件包在外层。
+    # 先注册登录拦截、再注册 CORS → CORS 在外层，401 响应也带跨域头。
+    @app.middleware("http")
+    async def require_login(request: Request, call_next):
+        if _needs_login(request.url.path) and not sessions.is_valid(
+            request.cookies.get(login.COOKIE_NAME)
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "error": {"code": "unauthenticated", "message": "请先登录", "details": {}}
+                },
+            )
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -47,7 +77,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    for module in (health, settings, tasks, lists, auth, sync, focus):
+    for module in (login, health, settings, tasks, lists, auth, sync, focus):
         app.include_router(module.router, prefix="/api")
 
     _mount_static(app)
@@ -55,6 +85,7 @@ def create_app() -> FastAPI:
 
 
 def _mount_static(app: FastAPI) -> None:
+    """静态资源不拦：登录页本身也得能加载出来。数据全靠 /api，拦住 /api 就够了。"""
     dist = get_settings().static_path
     if not dist.exists():
         return

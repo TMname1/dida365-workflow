@@ -78,8 +78,8 @@ def test_only_configured_list_is_fetched(client) -> None:
     assert fake.calls == [LIST_ID]
 
 
-def test_empty_tag_reads_only_today_and_overdue(client) -> None:
-    """标签留空时，只读今天到期（含逾期）的任务；未来的一律不要。"""
+def test_empty_tag_reads_everything(client) -> None:
+    """标签留空 = 不过滤：不管到期日是什么，清单里的未完成任务全收。"""
     from app.db import session_scope
     from app.models import Task
 
@@ -88,20 +88,20 @@ def test_empty_tag_reads_only_today_and_overdue(client) -> None:
         {
             LIST_ID: [
                 _raw("today", due=_later(0)),
-                _raw("future", tags=[]),
+                _raw("future", tags=[], due=_later(10)),
                 _raw("overdue", due=_later(-2)),
             ]
         }
     )
     with session_scope() as session:
         stats = reconcile.sync(session, fake)
-        assert stats["created"] == 2
-        assert stats["skipped"] == 1
-        assert session.get(Task, "future") is None
+        assert stats["created"] == 3
+        assert stats["skipped"] == 0
+        assert session.get(Task, "future") is not None
 
 
-def test_today_task_kept_without_tag(client) -> None:
-    """今天到期的不看标签；未来且没标签的才丢掉。"""
+def test_tag_filter_ignores_due_date(client) -> None:
+    """只看标签、不看日期：今天到期但没标签的也丢掉，未来带标签的照样留下。"""
     from app.db import session_scope
     from app.models import Task
 
@@ -110,6 +110,7 @@ def test_today_task_kept_without_tag(client) -> None:
         {
             LIST_ID: [
                 _raw("today-plain", tags=[], due=_later(0)),
+                _raw("overdue-tagged", due=_later(-3)),
                 _raw("future-plain", tags=[]),
                 _raw("future-tagged"),
             ]
@@ -118,8 +119,10 @@ def test_today_task_kept_without_tag(client) -> None:
     with session_scope() as session:
         stats = reconcile.sync(session, fake)
         assert stats["created"] == 2
-        assert session.get(Task, "today-plain") is not None
+        assert session.get(Task, "today-plain") is None
+        assert session.get(Task, "overdue-tagged") is not None
         assert session.get(Task, "future-plain") is None
+        assert session.get(Task, "future-tagged") is not None
 
 
 def test_second_sync_is_idempotent(client) -> None:

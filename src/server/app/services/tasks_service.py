@@ -1,7 +1,7 @@
 """任务列表：把设置范围内的未完成任务按到期时间排好。
 
-范围规则与同步一致（`dto.in_scope`）：今天到期（含逾期）的全要，其余只留带标签的。
-页面再据此分成「今日」和「非今日」两段。
+范围规则与同步一致（`dto.in_scope`）：只看标签——留空不过滤，填了只留带该标签的。
+页面就是一个列表，不再区分今日与非今日。
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.dida.dto import in_scope
 from app.models import Task
 from app.services import settings_store
-from app.utils.timeutil import local_today
 
 
 def to_out(task: Task) -> dict:
@@ -41,7 +40,6 @@ def list_todo(session: Session) -> list[dict]:
         Task.priority.desc(),
         Task.title.asc(),
     )
-    today = local_today()
     # 标签存在 JSON 列里，跨库做不了稳定的大小写无关比较，统一在 Python 侧过滤
     tasks = session.scalars(stmt).all()
-    return [to_out(t) for t in tasks if in_scope(t.due_date, t.tags or [], today=today, tag=tag)]
+    return [to_out(t) for t in tasks if in_scope(t.tags or [], tag=tag)]

@@ -1,10 +1,11 @@
-"""同步：把设置范围内「今天到期（含逾期）」和「带标签」的未完成任务拉进本地库。
+"""同步：把设置范围内（清单 + 标签）的未完成任务拉进本地库。
 
 范围有两种：
 - 单个清单：`list_id` 是某个清单 ID；
 - 全部清单：`list_id` 为 `*`，遍历账号下所有清单再按标签过滤。滴答的「过滤器」
   （地址里 `#f/...`）在 Open API 里没有对应对象，这是效果最接近的替代。
 
+标签留空 = 不过滤，清单里的未完成任务全收；填了只收带该标签的，不看到期日。
 `project_data` 只返回未完成任务，所以本次没返回的旧任务一律视为消失（完成或被删）。
 """
 
@@ -20,7 +21,6 @@ from app.dida.dto import in_scope, map_task
 from app.errors import NotConfigured, NotFound
 from app.models import SyncLog, Task
 from app.services import settings_store
-from app.utils.timeutil import local_today
 
 
 class DidaLike(Protocol):
@@ -82,7 +82,6 @@ def sync(session: Session, client: DidaLike, *, trigger: str = "manual") -> dict
 
         seen: set[str] = set()
         now = datetime.now()
-        today = local_today()
 
         for project_id in targets:
             raw_tasks = (client.project_data(project_id) or {}).get("tasks") or []
@@ -92,7 +91,7 @@ def sync(session: Session, client: DidaLike, *, trigger: str = "manual") -> dict
                 mapped = map_task(raw)
                 if not mapped.id:
                     continue
-                if not in_scope(mapped.due_date, mapped.tags, today=today, tag=tag):
+                if not in_scope(mapped.tags, tag=tag):
                     stats["skipped"] += 1
                     continue
 

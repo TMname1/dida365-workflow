@@ -277,7 +277,7 @@ onMounted(load)
       </label>
 
       <label class="mt-5 block">
-        <span class="text-[11px] text-mist-400">非今日标签</span>
+        <span class="text-[11px] text-mist-400">过滤标签</span>
         <input
           v-model="form.filter_tag"
           placeholder="sched"
@@ -285,14 +285,12 @@ onMounted(load)
           class="mt-1 w-full rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-mist-50 outline-none placeholder:text-mist-400/40 focus:border-mint-400/60"
         />
         <span class="mt-1 block text-[11px] text-mist-400">
-          今天到期和已逾期的任务都会列出来，不看标签；这一项只决定「非今日」里显示哪些未来任务。
+          只列出带这个标签的未完成任务，不看到期日；留空则不过滤，清单里的任务全部列出。
         </span>
       </label>
 
       <div class="mt-6 flex items-center justify-between">
-        <p class="text-[11px] text-mist-400">
-          授权：{{ auth?.token_ready ? '已授权' : '未授权' }}
-        </p>
+        <p class="text-[11px] text-mist-400">授权：{{ auth?.token_ready ? '已授权' : '未授权' }}</p>
         <button
           class="rounded-lg bg-mint-400 px-4 py-2 text-xs font-medium text-ink-950 transition hover:bg-mint-300 disabled:opacity-50"
           :disabled="busy"
@@ -307,9 +305,14 @@ onMounted(load)
       <header class="mb-3">
         <h3 class="text-sm font-medium text-mist-50">专注记录</h3>
         <p class="mt-1 text-[11px] leading-relaxed text-mist-400">
-          清单里同名的两条任务按到期时间配对——早的是开始、晚的是结束。每天
-          00:00 自动写成一条滴答专注记录，然后删掉这两条任务。配对不上的、全天任务、
-          时间还没到的，一律留着不动。
+          清单里同名的两条任务按到期时间配对——早的是开始、晚的是结束。每天 00:00
+          自动写成一条专注记录，时长就是两者的真实时间差，把这两条任务标记完成
+          （不删除）。记录会关联「开始」那条任务，备注写它的任务描述。配对不上的、
+          全天任务、时间还没到的，一律留着不动。
+        </p>
+        <p class="mt-1 text-[11px] leading-relaxed text-mist-400/70">
+          注：滴答的私有接口只能写「番茄」类型的记录（`type` 会被服务端改写成 0），
+          所以这些记录会进「今日番茄」计数，但专注时长不取整。
         </p>
       </header>
 
@@ -335,8 +338,8 @@ onMounted(load)
       >
         网页版 Cookie：{{ focus?.web_token_ready ? '已配置' : '未配置' }}
         <span class="text-mist-400">
-          ——写专注记录只能走滴答网页版私有接口，需要把浏览器 Cookie 里的 t= 值填进
-          .env 的 DIDA_WEB_TOKEN。
+          ——写专注记录只能走滴答网页版私有接口，需要把浏览器 Cookie 里的 t= 值填进 .env 的
+          DIDA_WEB_TOKEN。
         </span>
       </p>
 
@@ -353,7 +356,7 @@ onMounted(load)
           :disabled="focusBusy || !form.focus_list_id || !focus?.web_token_ready"
           @click="runMigrate"
         >
-          立即执行（会写专注记录并删任务）
+          立即执行（会写专注记录并完成任务）
         </button>
       </div>
 
@@ -370,8 +373,7 @@ onMounted(load)
         >
           <span class="truncate text-mist-200">{{ pair.title }}</span>
           <span class="shrink-0 font-mono text-mist-400">
-            {{ fmtMoment(pair.start_at) }} → {{ fmtMoment(pair.end_at) }} ·
-            {{ pair.minutes }} 分钟
+            {{ fmtMoment(pair.start_at) }} → {{ fmtMoment(pair.end_at) }} · {{ pair.minutes }} 分钟
           </span>
         </div>
         <p v-if="preview.skipped.length" class="pt-1 text-[11px] text-mist-400">
@@ -389,7 +391,7 @@ onMounted(load)
         上次运行：{{ focus.status }}
         <span v-if="focus.finished_at"> · {{ fmtMoment(focus.finished_at) }}</span>
         <span v-if="focus.stats">
-          · 写入 {{ focus.stats.recorded }} 条，删除 {{ focus.stats.deleted }} 条，失败
+          · 写入 {{ focus.stats.recorded }} 条，完成 {{ focus.stats.completed ?? 0 }} 条，失败
           {{ focus.stats.failed }} 组
         </span>
         <span v-if="focus.error" class="text-rose-400"> · {{ focus.error }}</span>

@@ -64,7 +64,7 @@ class FocusPairOut(BaseModel):
 
 
 class FocusSkipOut(BaseModel):
-    """被护栏拦下的任务（会保留，不删）。"""
+    """被护栏拦下的任务（原样保留，不动）。"""
 
     title: str
     task_id: str
@@ -81,7 +81,7 @@ class FocusPreviewOut(BaseModel):
 class FocusStatsOut(BaseModel):
     pairs: int = 0
     recorded: int = 0
-    deleted: int = 0
+    completed: int = 0
     skipped: int = 0
     failed: int = 0
 

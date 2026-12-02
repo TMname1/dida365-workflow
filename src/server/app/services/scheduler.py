@@ -63,7 +63,7 @@ async def scheduler_loop(stop: asyncio.Event) -> None:
 def _should_catch_up() -> bool:
     """启动时补跑判断：最近一次**成功**的迁移早于今天 00:30，且现在已过 00:30。
 
-    从没跑过（`last is None`）时**不**补跑 —— 首次配置完就自动删任务太惊吓，
+    从没跑过（`last is None`）时**不**补跑 —— 首次配置完就自动改数据太惊吓，
     留手动按钮更合适。
     """
     now = timeutil.local_now()

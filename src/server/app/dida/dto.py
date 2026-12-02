@@ -87,12 +87,10 @@ def matches_tags(tags: list[str], wanted: list[str]) -> bool:
     return any(tag.lower() in lowered for tag in tags)
 
 
-def in_scope(due_date: date | None, tags: list[str], *, today: date, tag: str) -> bool:
-    """同步与展示共用的一条规则。
+def in_scope(tags: list[str], *, tag: str) -> bool:
+    """同步与展示共用的一条规则：只看标签，不看日期。
 
-    - 今天到期（含已经逾期的）一律要，不管有没有标签；
-    - 其余（未来、或没有到期日）只留带指定标签的。
+    - 标签留空：不过滤，范围内的任务全要；
+    - 标签非空：只留带这个标签的（到期日过去、未来、没有都一样对待）。
     """
-    if due_date is not None and due_date <= today:
-        return True
-    return bool(tag) and matches_tags(tags, [tag])
+    return not tag or matches_tags(tags, [tag])

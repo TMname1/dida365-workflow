@@ -18,7 +18,14 @@ def at(hour: int, minute: int = 0, *, day_offset: int = 0) -> datetime:
 
 
 def task(title: str, due: datetime | None, *, task_id: str = "t1", all_day: bool = False):
-    return FocusTask(id=task_id, title=title, due=due, is_all_day=all_day, project_id="proj")
+    return FocusTask(
+        id=task_id,
+        title=title,
+        content="",
+        due=due,
+        is_all_day=all_day,
+        project_id="proj",
+    )
 
 
 NOW = at(9, 0)

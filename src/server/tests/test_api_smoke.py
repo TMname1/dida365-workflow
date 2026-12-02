@@ -78,7 +78,7 @@ def test_tasks_sorted_by_due_date_with_nulls_last(client) -> None:
                     due_date=today + timedelta(days=2),
                     tags=["sched"],
                 ),
-                Task(id="sooner", project_id="p1", title="今天", due_date=today),
+                Task(id="sooner", project_id="p1", title="今天", due_date=today, tags=["sched"]),
             ]
         )
         session.commit()
@@ -88,8 +88,8 @@ def test_tasks_sorted_by_due_date_with_nulls_last(client) -> None:
     assert [row["id"] for row in rows] == ["sooner", "later", "no-due"]
 
 
-def test_today_and_overdue_kept_without_tag(client) -> None:
-    """今天到期和逾期的任务不需要标签；未来且没标签的才被丢掉。"""
+def test_only_tagged_tasks_kept(client) -> None:
+    """只看标签、不看日期：没标签的（哪怕是今天到期）都丢掉。"""
     from app.db import session_scope
     from app.models import Task
 
@@ -111,6 +111,13 @@ def test_today_and_overdue_kept_without_tag(client) -> None:
                     due_date=today + timedelta(days=3),
                 ),
                 Task(
+                    id="overdue-tagged",
+                    project_id="p1",
+                    title="逾期带标签",
+                    due_date=today - timedelta(days=1),
+                    tags=["sched"],
+                ),
+                Task(
                     id="future-tagged",
                     project_id="p1",
                     title="未来带标签",
@@ -123,7 +130,39 @@ def test_today_and_overdue_kept_without_tag(client) -> None:
 
     client.patch("/api/settings", json={"list_id": "p1", "filter_tag": "sched"})
     rows = client.get("/api/tasks").json()
-    assert [row["id"] for row in rows] == ["overdue-plain", "today-plain", "future-tagged"]
+    assert [row["id"] for row in rows] == ["overdue-tagged", "future-tagged"]
+
+
+def test_empty_tag_lists_everything(client) -> None:
+    """标签留空 = 不过滤，清单里的未完成任务全列出来。"""
+    from app.db import session_scope
+    from app.models import Task
+
+    today = date.today()
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(
+                    id="overdue",
+                    project_id="p1",
+                    title="逾期",
+                    due_date=today - timedelta(days=2),
+                ),
+                Task(id="today", project_id="p1", title="今天", due_date=today),
+                Task(
+                    id="future-plain",
+                    project_id="p1",
+                    title="未来没标签",
+                    due_date=today + timedelta(days=2),
+                ),
+                Task(id="no-due", project_id="p1", title="没日期", tags=["other"]),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": ""})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["overdue", "today", "future-plain", "no-due"]
 
 
 def test_tasks_only_from_configured_list(client) -> None:

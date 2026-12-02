@@ -84,7 +84,7 @@ def main() -> int:
         session.commit()
 
     print(f"✓ 已写入 {len(DEMO)} 个示例任务（清单 ID: {DEMO_LIST_ID}，标签: sched）")
-    print("  打开 http://localhost:5173 查看今日计划")
+    print("  打开 http://localhost:5173 查看待办列表")
     return 0
 
 

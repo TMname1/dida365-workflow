@@ -57,29 +57,63 @@ def to_dida_utc(value: datetime) -> str:
     return value.astimezone(UTC).strftime(_DIDA_TIME_FMT)
 
 
-def build_pomodoro(focus_id: str, start: datetime, end: datetime, note: str = "") -> dict[str, Any]:
-    """拼一条「已完成」专注记录。
+def build_focus_task(
+    *,
+    task_id: str,
+    title: str,
+    project_name: str,
+    start: datetime,
+    end: datetime,
+) -> dict[str, Any]:
+    """专注记录里「关联任务」的快照。
 
-    `tasks` 里刻意不带 `taskId`：对应的任务马上要被删掉，挂上去只会变成悬空引用。
+    字段照 timeline 返回的形态（任务 id 叫 `taskId`，不是 `id`；没有 `tags`）。
+
+    **起止必须等于专注记录本身的起止**，不能填任务自己的到期时刻。理由：详情面板
+    里那一行时长是按任务项这一段算的。历史 248 条记录里有 190 条是
+    `任务起止 == 记录起止`，零时长的只有我们自己写坏的那一条 —— 而那条在 App 里
+    显示成 `0m`（列表和统计仍是 28m，因为它们只看记录自己的起止）。
     """
-    start_text = to_dida_utc(start)
-    end_text = to_dida_utc(end)
+    return {
+        "taskId": task_id,
+        "title": title,
+        "projectName": project_name,
+        "startTime": to_dida_utc(start),
+        "endTime": to_dida_utc(end),
+    }
+
+
+def build_focus_record(
+    focus_id: str,
+    start: datetime,
+    end: datetime,
+    *,
+    note: str = "",
+    task: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """拼一条**已完成**的专注记录。
+
+    滴答有两种专注记录，靠 `type` 区分：`0` = 番茄、`1` = 正计时。我们想写正计时，
+    所以这里发 `type: 1` —— 但**实测服务端会把它改写成 0**：无论发 1 还是 2、
+    `added` 真或假，回读一律是 `type: 0`。也就是说 `/batch/pomodoro` 只能造番茄记录，
+    这批记录会进「今日番茄」计数。
+
+    **`status: 1` 是硬性要求**：少了它服务端照样回 `200 + id2etag`，但记录会被当成
+    "还在计时"——不进统计（`todayPomoDuration` 不变）、不进 timeline，等于白写。
+    这个坑很难从返回体看出来，改这里前先看 `tests/test_focus_migration.py`。
+
+    记录时长 = `startTime` 到 `endTime`；关联任务那一段由 `build_focus_task` 给。
+    """
     return {
         "id": focus_id,
-        "startTime": start_text,
-        "endTime": end_text,
+        "type": 1,  # 1 = 正计时；0 = 番茄
+        "status": 1,  # 1 = 已完成；缺了它记录不生效
+        "startTime": to_dida_utc(start),
+        "endTime": to_dida_utc(end),
         "pauseDuration": 0,
-        "status": 1,
         "added": True,
         "note": note,
-        "tasks": [
-            {
-                "tags": [],
-                "projectName": "",
-                "startTime": start_text,
-                "endTime": end_text,
-            }
-        ],
+        "tasks": [task] if task else [],
     }
 
 
@@ -126,6 +160,8 @@ class WebDidaClient:
                 f"滴答网页版接口返回 {resp.status_code}",
                 details={"path": path, "body": resp.text[:500]},
             )
+        if not resp.content:
+            return None  # DELETE 这类成功响应就是空 body
         try:
             return resp.json()
         except ValueError as exc:
@@ -134,7 +170,12 @@ class WebDidaClient:
 
     # —— 业务 ——
     def add_pomodoro(self, record: dict[str, Any]) -> dict[str, Any]:
-        """写一条专注记录。返回体形如 `{"id2etag": {...}, "id2error": {...}}`。"""
+        """写一条专注记录。返回体形如 `{"id2etag": {...}, "id2error": {...}}`。
+
+        注意：**返回体不能当作写入成功的证据**。字段缺失（典型就是漏了 `status`）时
+        服务端照样回 200 + id2etag，但记录既不进统计也不进 timeline。
+        调用方必须用 `exists()` 回读确认。
+        """
         data = self._request(
             "POST",
             "/api/v2/batch/pomodoro",
@@ -143,6 +184,15 @@ class WebDidaClient:
         if not isinstance(data, dict):
             raise DidaError("专注记录接口返回结构异常", details={"body": str(data)[:300]})
         return data
+
+    def delete_pomodoro(self, focus_id: str) -> None:
+        """删一条专注记录。
+
+        注意：`POST /api/v2/batch/pomodoro` 里的 `delete` 数组**不生效** ——
+        实测传 id、传 {id, etag} 都只回空的 `id2etag/id2error`，记录照样在。
+        必须走这个 REST 路由。
+        """
+        self._request("DELETE", f"/api/v2/pomodoro/{focus_id}")
 
     def timeline(self, to_ms: int | None = None) -> list[dict[str, Any]]:
         """专注记录时间线，新的在前，一页约 31 条。"""

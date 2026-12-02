@@ -18,11 +18,35 @@
 - 勾选记在 `localStorage` 的 `dida365:done:<今天日期>` 里，读取时顺手清掉别的日期的键，所以**第二天打开就是全新的一天**。
 - 顶部只有「刷新」一个动作：拉一次滴答最新数据再重新渲染。
 
+### 按任务折叠：还剩 N 天内才显示
+
+每个任务可以单独设一个阈值，**剩余天数大于阈值就收进列表底部的折叠区**，点「展开」才出现：
+
+- 鼠标移到任务行上，右侧出现时钟图标，点开填天数（0–365），或用 `当天 / 1天 / 3天 / 7天 / 14天 / 30天` 快捷设置；「取消折叠」恢复一直显示。
+- 阈值存在服务端的 `task_pref` 表（按 task id），换设备/换浏览器都还在，同步也不会冲掉；没设过的任务一律一直显示。
+- 没有到期日的任务不存在"还剩几天"，不参与折叠，也不显示时钟图标。
+- 列表顶部可按 **全部 / 有日期 / 无日期** 分类筛选（选择存在 `localStorage` 的 `dida365:category`）。
+- 折叠只影响展示，不影响「共 N 项」「已完成」的计数口径——它们跟着当前分类走。
+
+### 聚焦单个任务
+
+点任务行的任意空白处（标题、日期、行尾留白），这一行加薄荷色描边，**其它行淡下去**；再点它一次、或点顶部「退出聚焦 ✕」就恢复。
+
+- 勾选圆圈、行尾图标、阈值编辑框都不会误触发聚焦；点另一行等于把聚焦换到那一行。
+- 聚焦状态存在 `localStorage` 的 `dida365:focus:<今天日期>`，刷新还在，**第二天自动清**；聚焦的任务如果没了（完成/删除），刷新时会自动解除。
+
+### 跳到滴答里编辑
+
+行尾的 ↗ 按钮会在新标签页打开 `https://dida365.com/webapp/#p/<清单ID>/tasks/<任务ID>`，直接定位到这个任务——要改标题、日期、清单之类的，回滴答改完回来点「刷新」。
+
 ## 快速开始
 
 > 环境要求：Python 3.13+（用 [uv](https://docs.astral.sh/uv/) 管理）、Node 22.18+ / 24.12+、**pnpm**（版本由 `package.json` 的 `packageManager` 锁定；未安装可先 `corepack enable`）。
 
 ```bash
+# 0. 在仓库根目录 .env 里设登录账号（没有 .env 就先 cp .env.example .env）
+#    AUTH_USERNAME / AUTH_PASSWORD
+
 # 1. 装依赖
 uv sync
 pnpm install
@@ -40,6 +64,22 @@ pnpm build             # 产物在 dist/，访问 http://127.0.0.1:8000
 ```
 
 示例数据清掉：`pnpm api:seed:clear`；先清空再灌：`pnpm api:seed:reset`。
+
+## 登录（单用户）
+
+打开任何页面都先过登录页：账号密码只认 `.env`，不入库、没有注册流程。
+
+```bash
+AUTH_USERNAME=admin
+AUTH_PASSWORD=换成你自己的密码
+AUTH_COOKIE_SECURE=0     # 挂在 HTTPS 反代后面时改成 1
+```
+
+- **任一留空 = 登录接口一律 503**，不是"跳过校验"（fail closed）。所以忘了配置的后果是进不去，而不是谁都能进。
+- 登录态是 HttpOnly Cookie（`dida_session`，`SameSite=Lax`），前端 JS 读不到；**会话只存在后端进程内存里，重启服务就要重新登录**（改完 `.env` 重启同理）。
+- 没登录时所有 `/api` 返回 `401 {code: "unauthenticated"}`，`/docs`、`/openapi.json` 也一起挡；前端路由守卫会把页面送到 `/login` 并记住原地址，登录后跳回去。
+- 页面壳（`index.html`、`/assets`）不拦——否则登录页自己都加载不出来。数据全在 `/api` 后面，绕不过去。
+- 同一 IP 连续错 5 次锁 60 秒（返回 `429`）。退出登录在侧栏左下角。
 
 ## 接真实的滴答清单
 
@@ -73,16 +113,17 @@ pnpm api:auth
 
 | 文件 | 内容 |
 | --- | --- |
-| `data/app.db` | 任务镜像 + 三项设置 + 同步日志 + 专注迁移台账（SQLite，已在 `.gitignore`） |
+| `data/app.db` | 任务镜像 + 任务显示阈值 + 三项设置 + 同步日志 + 专注迁移台账（SQLite，已在 `.gitignore`） |
 | `data/token.json` | 滴答授权（独立文件，删库不影响它） |
 
 | 想清什么 | 怎么做 | 影响范围 |
 | --- | --- | --- |
 | 只清示例任务 | `pnpm api:seed:clear` | 只删 `project_id='demo'` 的任务，设置和真实任务不动 |
+| 清掉所有显示阈值 | 删 `data/app.db` 里 `task_pref` 的行 | 任务重新变回一直显示，其余不动 |
 | 全部重来 | 停后端 → 删 `data/app.db`（连 `-wal` / `-shm`）→ 重启 | 任务、设置、同步日志全没；**授权保留**，重新同步即可 |
 | 只是配错了 | 直接改设置页，保存后刷新 | 只影响读取范围 |
 
-数据都可以从滴答重新同步回来——除了浏览器里的勾选状态，那是本地的，删了就没了。
+数据都可以从滴答重新同步回来——除了浏览器里的勾选状态，那是本地的，删了就没了。显示阈值存在 `task_pref` 表里（不在滴答里），删库会一起丢。
 
 ## 目录结构
 
@@ -92,7 +133,9 @@ package.json / pnpm-lock.yaml     # 前端依赖与锁文件
 data/                             # 运行期数据（app.db / token.json）
 src/client/                       # Vue 3 + Tailwind
   api/       # fetch 封装与类型
-  stores/    # today.ts：任务列表 + localStorage 勾选
+  stores/    # today.ts：任务列表 + localStorage 勾选 / 分类 / 聚焦
+  components/ # TaskItem.vue：任务行 + 行内聚焦、定位、还剩几天设置
+  lib/        # due.ts：剩余天数 / 是否折叠；dida.ts：网页版任务深链接
   views/     # TodayView / SettingsView
 src/server/                       # FastAPI + SQLite
   app/api/       # health / settings / tasks / sync / auth / focus
@@ -144,7 +187,7 @@ src/server/                       # FastAPI + SQLite
 ## 测试
 
 ```bash
-pnpm api:test      # 59 条：同步范围（含跳过归档）+ 读取过滤/排序 + 设置 + 授权回跳 + 示例数据清理 + 专注配对与迁移
+pnpm api:test      # 96 条：登录门禁/限流 + 同步范围（含跳过归档）+ 读取过滤/排序 + 设置 + 授权回跳 + 示例数据清理 + 专注配对与迁移
 pnpm api:lint      # ruff
 pnpm test:unit     # 前端单测
 pnpm build         # 类型检查 + 构建
@@ -153,7 +196,7 @@ pnpm test:e2e      # Playwright（会自动拉起 dev:client）
 
 ## 已知限制
 
-- 单用户本地部署，无登录、无多用户隔离。
+- 单用户：只有一个账号（`.env` 里的 `AUTH_USERNAME` / `AUTH_PASSWORD`），没有多用户隔离和权限体系。会话在进程内存里，只支持单 worker。
 - 滴答没有 webhook，状态只在你点「刷新」时更新。
 - 勾选不回写滴答：手机上、滴答客户端里看到的仍是未完成。
 - 只看未完成任务；之后在滴答里完成的，会在下一次同步时从列表消失（历史不留）。

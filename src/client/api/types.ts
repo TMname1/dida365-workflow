@@ -7,6 +7,14 @@ export interface TaskRow {
   status: number
   tags: string[]
   is_all_day: boolean
+  /** 「还剩 N 天起才显示」；null = 不折叠，一直显示 */
+  reveal_days: number | null
+}
+
+/** 聚焦任务时按需读取的详细描述；content 为 null = 滴答里没写描述 */
+export interface TaskDetail {
+  id: string
+  content: string | null
 }
 
 export interface AppSettings {
@@ -31,6 +39,12 @@ export interface AuthStatus {
   token_ready: boolean
   expired: boolean
   redirect_uri: string
+}
+
+/** 登录态：GET /api/me 的返回，也是登录接口的返回。 */
+export interface MeOut {
+  authenticated: boolean
+  username: string | null
 }
 
 export interface SyncStats {
@@ -114,4 +128,41 @@ export interface FocusStatus {
   web_token_ready: boolean
   focus_list_id: string
   recent: FocusRow[]
+}
+
+/** 专注清单里落单的一条任务：同名任务两两配对之后剩下的那条 */
+export interface FocusOpenTask {
+  task_id: string
+  title: string
+  due: string
+  content: string
+  is_all_day: boolean
+}
+
+export interface FocusOpenTasks {
+  list_id: string
+  list_name: string
+  /** 配对时长的合法区间（分钟），与后端 focus_min/max_minutes 一致 */
+  min_minutes: number
+  max_minutes: number
+  /** 后端此刻的本地时间，用它的日期当「今天」 */
+  now: string
+  tasks: FocusOpenTask[]
+}
+
+export interface FocusEntry {
+  task_id: string
+  title: string
+  due: string
+}
+
+/** 补完配对的结果：新任务 + 这一对最终会写成的专注记录 */
+export interface FocusPairCreated {
+  created: FocusEntry
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
+  /** true = 结束时间还没到，要等下一轮才合并成专注记录 */
+  will_wait: boolean
 }

@@ -108,11 +108,11 @@ class FocusMigration(Base):
     这张表只做两件事：**幂等**（同一个 start_task_id 只处理一次）和**追溯**
     （出了错还知道原本是哪两条任务、对应哪条专注记录）。
 
-    状态机（顺序不可颠倒：专注记录写成功才允许完成任务）：
+    状态机（顺序不可颠倒：专注记录写成功才允许删除任务）：
 
-        pending ──add 成功──▶ recorded ──两条都标完成──▶ done
+        pending ──add 成功──▶ recorded ──两条都删掉──▶ done
            │                      │
-           └── add 失败 ──▶ failed └── 完成失败 ──▶ 停在 recorded，次日只补标记完成
+           └── add 失败 ──▶ failed └── 删除失败 ──▶ 停在 recorded，次日只补删除
     """
 
     __tablename__ = "focus_migration"

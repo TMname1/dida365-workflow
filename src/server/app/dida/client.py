@@ -118,10 +118,8 @@ class DidaClient:
         body = {"id": task_id, **payload}
         return self.post(f"/open/v1/task/{task_id}", body) or {}
 
-    def complete_task(self, project_id: str, task_id: str) -> None:
-        self.post(f"/open/v1/project/{project_id}/task/{task_id}/complete")
-
     def delete_task(self, project_id: str, task_id: str) -> None:
+        """删任务（滴答进回收站，可恢复）。迁移成功后用它清掉配对的两条任务。"""
         self.delete(f"/open/v1/project/{project_id}/task/{task_id}")
 
     def create_project(self, name: str) -> dict:

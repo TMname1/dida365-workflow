@@ -151,13 +151,24 @@ class FocusStatusOut(BaseModel):
 
 
 class FocusOpenTaskOut(BaseModel):
-    """专注清单里落单的一条任务（同名任务两两配对之后剩下的那条）。"""
+    """专注清单里还没配成对的一条任务。"""
 
     task_id: str
     title: str
     due: datetime
     content: str = ""
     is_all_day: bool = False
+    # 为什么它还没被合并：unpaired / future / too_short / too_long / all_day
+    reason: str = ""
+
+
+class FocusOpenPairOut(BaseModel):
+    """已配好、还没被合并成记录的一对（只读展示）。"""
+
+    title: str
+    start_at: datetime
+    end_at: datetime
+    minutes: int
 
 
 class FocusOpenTasksOut(BaseModel):
@@ -167,10 +178,11 @@ class FocusOpenTasksOut(BaseModel):
     max_minutes: int
     now: datetime
     tasks: list[FocusOpenTaskOut]
+    pairs: list[FocusOpenPairOut] = []
 
 
 class FocusEntryIn(BaseModel):
-    """新建任务：`due` 只能是今天（带不带时区都行，后端按本地时区解释）。"""
+    """新建任务：`due` 日期不限（带不带时区都行，不带按本地时区解释）。"""
 
     title: str
     content: str = ""

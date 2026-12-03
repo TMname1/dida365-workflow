@@ -306,9 +306,9 @@ onMounted(load)
         <h3 class="text-sm font-medium text-mist-50">专注记录</h3>
         <p class="mt-1 text-[11px] leading-relaxed text-mist-400">
           清单里同名的两条任务按到期时间配对——早的是开始、晚的是结束。每天 00:00
-          自动写成一条专注记录，时长就是两者的真实时间差，把这两条任务标记完成
-          （不删除）。记录会关联「开始」那条任务，备注写它的任务描述。配对不上的、
-          全天任务、时间还没到的，一律留着不动。
+          自动写成一条专注记录，时长就是两者的真实时间差，然后把这两条任务删掉
+          （删除后进滴答回收站，可恢复）。记录会关联「开始」那条任务，备注写它的
+          任务描述。配对不上的、全天任务、时间还没到的，一律留着不动。
         </p>
         <p class="mt-1 text-[11px] leading-relaxed text-mist-400/70">
           注：滴答的私有接口只能写「番茄」类型的记录（`type` 会被服务端改写成 0），
@@ -356,7 +356,7 @@ onMounted(load)
           :disabled="focusBusy || !form.focus_list_id || !focus?.web_token_ready"
           @click="runMigrate"
         >
-          立即执行（会写专注记录并完成任务）
+          立即执行（会写专注记录并删除任务）
         </button>
       </div>
 
@@ -391,7 +391,8 @@ onMounted(load)
         上次运行：{{ focus.status }}
         <span v-if="focus.finished_at"> · {{ fmtMoment(focus.finished_at) }}</span>
         <span v-if="focus.stats">
-          · 写入 {{ focus.stats.recorded }} 条，完成 {{ focus.stats.completed ?? 0 }} 条，失败
+          · 写入 {{ focus.stats.recorded }} 条，删除
+          {{ focus.stats.deleted ?? focus.stats.completed ?? 0 }} 条，失败
           {{ focus.stats.failed }} 组
         </span>
         <span v-if="focus.error" class="text-rose-400"> · {{ focus.error }}</span>

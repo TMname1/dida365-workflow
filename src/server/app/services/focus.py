@@ -1,13 +1,14 @@
 """把「开始/结束」成对任务迁移成滴答专注记录。
 
 为什么需要这一层：滴答官方 Open API 没有专注记录接口，只能走网页版私有 API
-（`dida/web_client.py`）。而任务本身可以通过官方 API 标记完成。于是"写记录用
-Cookie、完成任务用 Bearer"两套凭据在这里汇合。
+（`dida/web_client.py`）。而任务本身可以用官方 API 删除。于是"写记录用
+Cookie、删任务用 Bearer"两套凭据在这里汇合。
 
 两条铁律：
-1. **专注记录写成功之后，才允许完成任务**。任何一步失败都不动任务。
-2. **只标记完成，不删除**。任务留在滴答里可回溯，专注记录也能安全地关联
-   「开始」那条任务，引用不会悬空。
+1. **专注记录写成功之后，才允许删除任务**。任何一步失败都不动任务。
+2. **删任务，不标记完成**。清单里只留还在进行中的任务，不堆历史。
+   专注记录自带 title / projectName 快照，删了任务记录照样显示；但记录里
+   `taskId` 会指向一条已删除的任务（滴答进回收站，可恢复）。
 
 状态机见 `models.FocusMigration`。整个流程刻意不持有长事务 —— 网络调用期间
 不带 session，否则 SQLite 会在"读快照后想升级写"时抛 BUSY_SNAPSHOT。
@@ -48,7 +49,7 @@ _NOTE_LIMIT = 500
 class _DidaTaskClient(Protocol):
     def get_project(self, project_id: str) -> dict | None: ...
     def project_data(self, project_id: str) -> dict: ...
-    def complete_task(self, project_id: str, task_id: str) -> None: ...
+    def delete_task(self, project_id: str, task_id: str) -> None: ...
 
 
 class _FocusWriter(Protocol):
@@ -246,15 +247,12 @@ def _set_state(start_task_id: str, state: str, error: str | None = None) -> None
             row.last_error = error[:1000]
 
 
-def _mark_done(pair: Pair) -> None:
-    _mark_done_ids(pair.start.id, pair.end.id)
+def _mark_removed(start_task_id: str, end_task_id: str) -> None:
+    """两条任务都删掉了：台账收尾 + 本地镜像跟着标删除。
 
-
-def _mark_done_ids(start_task_id: str, end_task_id: str) -> None:
-    """两条任务都完成了：台账收尾 + 本地镜像跟着标完成。
-
-    不刷新本地行的话，`/api/tasks` 在下次同步前还会把这两条已完成任务列出来
-    （读侧过滤 `status == 0`）。任务没被删除，所以 `deleted_at` 保持为空。
+    不刷本地行的话，`/api/tasks` 在下次同步前还会把这两条任务列出来
+    （读侧过滤 `deleted_at is None and status == 0`）。所以 `deleted_at` 和
+    `status` 一起写，两条路径都堵住。
     """
     now = _now_naive()
     with session_scope() as session:
@@ -269,17 +267,17 @@ def _mark_done_ids(start_task_id: str, end_task_id: str) -> None:
             task = session.get(Task, task_id)
             if task is not None:
                 task.status = 2
-                task.completed_at = now
+                task.deleted_at = now
 
 
-def _complete_task(client: _DidaTaskClient, project_id: str, task_id: str) -> str:
+def _remove_task(client: _DidaTaskClient, project_id: str, task_id: str) -> str:
     """返回 ok / missing / failed。
 
-    404 算成功：任务本来就不在了（被删掉或已被手动完成），目标已达成 ——
-    否则昨天只完成一半的情况会永远卡住。
+    404 算成功：任务本来就不在了（被手动删掉或同步里消失），目标已达成 ——
+    否则昨天只删掉一条的情况会永远卡住。滴答删除进回收站，误删还能找回。
     """
     try:
-        client.complete_task(project_id, task_id)
+        client.delete_task(project_id, task_id)
         return "ok"
     except DidaError as exc:
         body = str((exc.details or {}).get("body", ""))
@@ -354,30 +352,30 @@ def _process_pair(
                 return
         _set_state(pair.start.id, "recorded")
         stats["recorded"] += 1
-    # state == "recorded"：上次专注记录已写入，本轮只补标记完成，不重复计数
+    # state == "recorded"：上次专注记录已写入，本轮只补删除任务，不重复计数
 
-    # ② 把两条任务标记完成（不删除：任务留在清单里，专注记录的关联引用才不会悬空）
+    # ② 删掉这两条任务（不标记完成：清单里不留历史，专注记录自带 title 快照）
     results = [
-        _complete_task(client, pair.start.project_id or list_id, pair.start.id),
-        _complete_task(client, pair.end.project_id or list_id, pair.end.id),
+        _remove_task(client, pair.start.project_id or list_id, pair.start.id),
+        _remove_task(client, pair.end.project_id or list_id, pair.end.id),
     ]
     if "failed" in results:
         _set_state(
             pair.start.id,
             "recorded",
-            error="完成任务失败，下次只补标记完成，不会重复写专注记录",
+            error="删除任务失败，下次只补删除，不会重复写专注记录",
         )
         stats["failed"] += 1
         return
 
-    _mark_done(pair)
-    stats["completed"] += sum(1 for r in results if r == "ok")
+    _mark_removed(pair.start.id, pair.end.id)
+    stats["deleted"] += sum(1 for r in results if r == "ok")
 
 
 def _resume_recorded(client: _DidaTaskClient, stats: dict[str, int]) -> None:
-    """收尾上一轮「专注记录已写、任务没完成完」的残留：只补完成，绝不重复写记录。
+    """收尾上一轮「专注记录已写、任务没删完」的残留：只补删除，绝不重复写记录。
 
-    为什么必须单独扫一遍：只完成一半的时候，配对已经凑不齐（只剩一条未完成任务），
+    为什么必须单独扫一遍：只删掉一条的时候，配对已经凑不齐（只剩一条未完成任务），
     光靠重跑配对永远补不上这个结尾 —— 那条任务会一直躺在清单里。
     """
     with session_scope() as session:
@@ -390,14 +388,14 @@ def _resume_recorded(client: _DidaTaskClient, stats: dict[str, int]) -> None:
 
     for start_id, end_id, project_id in rows:
         results = [
-            _complete_task(client, project_id, start_id),
-            _complete_task(client, project_id, end_id),
+            _remove_task(client, project_id, start_id),
+            _remove_task(client, project_id, end_id),
         ]
         if "failed" in results:
             stats["failed"] += 1
             continue
-        _mark_done_ids(start_id, end_id)
-        stats["completed"] += sum(1 for r in results if r == "ok")
+        _mark_removed(start_id, end_id)
+        stats["deleted"] += sum(1 for r in results if r == "ok")
 
 
 def _load_plan(client: _DidaTaskClient, list_id: str) -> Plan:
@@ -464,7 +462,7 @@ def _run(
     *, trigger: str, client: _DidaTaskClient | None, web: _FocusWriter | None
 ) -> dict[str, Any]:
     log_id = _log_open(trigger)
-    stats = {"pairs": 0, "recorded": 0, "completed": 0, "skipped": 0, "failed": 0}
+    stats = {"pairs": 0, "recorded": 0, "deleted": 0, "skipped": 0, "failed": 0}
     try:
         list_id = _focus_list_id()
         if not list_id:
@@ -497,7 +495,7 @@ def _run(
 def _summary(stats: dict[str, int]) -> str:
     return (
         f"配对 {stats['pairs']} 组，写入专注记录 {stats['recorded']} 条，"
-        f"完成任务 {stats['completed']} 条，跳过 {stats['skipped']} 条，失败 {stats['failed']} 组"
+        f"删除任务 {stats['deleted']} 条，跳过 {stats['skipped']} 条，失败 {stats['failed']} 组"
     )
 
 

@@ -1,9 +1,9 @@
 """迁移流程的编排用例：全是假客户端，不碰网络。
 
 重点覆盖四条最容易出错的地方：
-1. 写专注记录成功之后才完成任务，任一步失败都不动任务；
-2. 只完成了一半之后重跑，只补标记完成、不重复写记录；
-3. 完成任务接口返回 404 要当成功（本来就不在了 = 目标达成）；
+1. 写专注记录成功之后才删除任务，任一步失败都不动任务；
+2. 只删掉一条之后重跑，只补删除、不重复写记录；
+3. 删除接口返回 404 要当成功（本来就不在了 = 目标达成）；
 4. 专注记录关联「开始」那条任务，备注取它的描述。
 """
 
@@ -62,8 +62,8 @@ class FakeDida:
     def __init__(self, raws: list[dict], *, project_exists: bool = True) -> None:
         self.raws = list(raws)
         self.project_exists = project_exists
-        self.completed: list[str] = []
-        self.complete_errors: dict[str, object] = {}
+        self.deleted: list[str] = []
+        self.delete_errors: dict[str, object] = {}
         self.data_calls = 0
 
     def get_project(self, project_id: str) -> dict | None:
@@ -75,14 +75,14 @@ class FakeDida:
         self.data_calls += 1
         return {"tasks": list(self.raws)}
 
-    def complete_task(self, project_id: str, task_id: str) -> None:
-        error = self.complete_errors.get(task_id)
+    def delete_task(self, project_id: str, task_id: str) -> None:
+        error = self.delete_errors.get(task_id)
         if isinstance(error, Exception):
             raise error
         if error is not None:  # 字符串 = 用滴答那种错误体模拟
-            raise DidaError("完成任务失败", details={"body": str(error)})
-        self.completed.append(task_id)
-        # 完成的任务不会再出现在 project_data 里
+            raise DidaError("删除任务失败", details={"body": str(error)})
+        self.deleted.append(task_id)
+        # 删掉的任务不会再出现在 project_data 里
         self.raws = [r for r in self.raws if r["id"] != task_id]
 
     def close(self) -> None:  # 供 _client_scope 在工厂模式下收尾
@@ -143,7 +143,7 @@ def two_tasks() -> list[dict]:
 # —— 正常路径 ——
 
 
-def test_happy_path_writes_record_then_completes(client, focus_list):
+def test_happy_path_writes_record_then_deletes(client, focus_list):
     with session_scope() as session:
         session.add(Task(id="t1", project_id=PROJECT, title="写周报"))
         session.add(Task(id="t2", project_id=PROJECT, title="写周报"))
@@ -155,8 +155,8 @@ def test_happy_path_writes_record_then_completes(client, focus_list):
 
     assert result["status"] == "ok"
     assert result["stats"]["recorded"] == 1
-    assert result["stats"]["completed"] == 2
-    assert dida.completed == ["t1", "t2"]
+    assert result["stats"]["deleted"] == 2
+    assert dida.deleted == ["t1", "t2"]
 
     record = web.adds[0]
     # 发出去的是 type=1（正计时）；服务端会改写成 0，这里只断言"我们请求了什么"
@@ -181,12 +181,11 @@ def test_happy_path_writes_record_then_completes(client, focus_list):
         row = session.scalar(select(FocusMigration))
         assert row.state == "done"
         assert row.start_task_id == "t1"
-        # 本地镜像跟着标完成：读侧按 status==0 过滤，列表里不会再出现
+        # 本地镜像跟着标删除：读侧按 deleted_at is None 过滤，列表里不会再出现
         for task_id in ("t1", "t2"):
             task = session.get(Task, task_id)
             assert task.status == 2
-            assert task.completed_at is not None
-            assert task.deleted_at is None
+            assert task.deleted_at is not None
         log = session.scalar(select(SyncLog).where(SyncLog.trigger == "focus-manual"))
         assert log.status == "ok"
 
@@ -213,7 +212,7 @@ def test_unpaired_task_is_kept(client, focus_list):
     result = focus.run_focus_migration(client=dida, web=web)
 
     assert web.adds == []
-    assert dida.completed == []
+    assert dida.deleted == []
     assert result["stats"]["skipped"] == 1
 
 
@@ -227,7 +226,7 @@ def test_add_error_keeps_tasks(client, focus_list):
     result = focus.run_focus_migration(client=dida, web=web)
 
     assert result["stats"]["failed"] == 1
-    assert dida.completed == []
+    assert dida.deleted == []
     with session_scope() as session:
         assert session.scalar(select(FocusMigration)).state == "failed"
 
@@ -239,7 +238,7 @@ def test_id2error_keeps_tasks(client, focus_list):
     result = focus.run_focus_migration(client=dida, web=web)
 
     assert result["stats"]["failed"] == 1
-    assert dida.completed == []
+    assert dida.deleted == []
 
 
 def test_invalid_cookie_aborts_run(client, focus_list):
@@ -249,7 +248,7 @@ def test_invalid_cookie_aborts_run(client, focus_list):
     with pytest.raises(WebAuthError):
         focus.run_focus_migration(client=dida, web=web)
 
-    assert dida.completed == []
+    assert dida.deleted == []
     with session_scope() as session:
         log = session.scalar(select(SyncLog).where(SyncLog.trigger == "focus-manual"))
         assert log.status == "error"
@@ -257,25 +256,25 @@ def test_invalid_cookie_aborts_run(client, focus_list):
 
 
 def test_silently_dropped_record_keeps_tasks(client, focus_list):
-    """服务端 200 + etag 但记录没生效（真实踩过的坑）：回读确认失败就不许完成任务。"""
+    """服务端 200 + etag 但记录没生效（真实踩过的坑）：回读确认失败就不许删任务。"""
     dida = FakeDida(two_tasks())
     web = FakeWeb(silent_drop=True)
 
     result = focus.run_focus_migration(client=dida, web=web)
 
     assert result["stats"]["failed"] == 1
-    assert result["stats"]["completed"] == 0
-    assert dida.completed == []
+    assert result["stats"]["deleted"] == 0
+    assert dida.deleted == []
     with session_scope() as session:
         assert session.scalar(select(FocusMigration)).state == "failed"
 
 
-# —— 只完成一半：只补标记，不重复写 ——
+# —— 只删掉一半：只补删除，不重复写 ——
 
 
-def test_partial_complete_resumes_without_duplicate_record(client, focus_list):
+def test_partial_delete_resumes_without_duplicate_record(client, focus_list):
     dida = FakeDida(two_tasks())
-    dida.complete_errors = {"t2": "server_error"}
+    dida.delete_errors = {"t2": "server_error"}
     web = FakeWeb()
 
     first = focus.run_focus_migration(client=dida, web=web)
@@ -285,24 +284,24 @@ def test_partial_complete_resumes_without_duplicate_record(client, focus_list):
         assert session.scalar(select(FocusMigration)).state == "recorded"
 
     # 剩下那条已经让配对凑不齐了，靠 _resume_recorded 收尾
-    dida.complete_errors = {}
+    dida.delete_errors = {}
     second = focus.run_focus_migration(client=dida, web=web)
 
     assert len(web.adds) == 1  # 没有重复写专注记录
-    assert "t2" in dida.completed
+    assert "t2" in dida.deleted
     with session_scope() as session:
         assert session.scalar(select(FocusMigration)).state == "done"
     assert second["status"] == "ok"
 
 
-def test_complete_404_counts_as_success(client, focus_list):
-    """任务已经在滴答里被手动完成了：再标一次失败，但目标已达成，按成功算。"""
+def test_delete_404_counts_as_success(client, focus_list):
+    """任务已经在滴答里被手动删掉了：再删一次报 404，但目标已达成，按成功算。"""
     dida = FakeDida(two_tasks())
-    dida.complete_errors = {"t2": "resource_not_found"}
+    dida.delete_errors = {"t2": "resource_not_found"}
 
     result = focus.run_focus_migration(client=dida, web=FakeWeb())
 
-    assert result["stats"]["completed"] == 1
+    assert result["stats"]["deleted"] == 1
     with session_scope() as session:
         assert session.scalar(select(FocusMigration)).state == "done"
 

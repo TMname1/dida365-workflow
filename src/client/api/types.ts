@@ -94,8 +94,10 @@ export interface FocusPreview {
 export interface FocusStats {
   pairs: number
   recorded: number
-  /** 被标记完成的任务条数（不删除，只是完成） */
-  completed: number
+  /** 被删掉的任务条数 */
+  deleted: number
+  /** 旧版日志里的字段（那时是"标记完成"），只用于读历史记录兜底 */
+  completed?: number
   skipped: number
   failed: number
 }
@@ -130,13 +132,23 @@ export interface FocusStatus {
   recent: FocusRow[]
 }
 
-/** 专注清单里落单的一条任务：同名任务两两配对之后剩下的那条 */
+/** 专注清单里还没配成对的一条任务 */
 export interface FocusOpenTask {
   task_id: string
   title: string
   due: string
   content: string
   is_all_day: boolean
+  /** 为什么还没合并：unpaired / future / too_short / too_long / all_day */
+  reason: string
+}
+
+/** 已配好、还没被合并成专注记录的一对 */
+export interface FocusOpenPair {
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
 }
 
 export interface FocusOpenTasks {
@@ -148,6 +160,8 @@ export interface FocusOpenTasks {
   /** 后端此刻的本地时间，用它的日期当「今天」 */
   now: string
   tasks: FocusOpenTask[]
+  /** 已经配好、只等下一轮合并的（含昨天遗留的） */
+  pairs: FocusOpenPair[]
 }
 
 export interface FocusEntry {

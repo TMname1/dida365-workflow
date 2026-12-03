@@ -49,9 +49,9 @@ export const api = {
   focusPreview: () => http.post<FocusPreview>('/focus/preview'),
   focusMigrate: () => http.post<FocusRun>('/focus/migrate'),
 
-  /** 专注清单里落单的任务（还没配成对） */
+  /** 专注清单里还没配成对的任务（含昨天/前天遗留的） */
   focusTasks: () => http.get<FocusOpenTasks>('/focus/tasks'),
-  /** 在专注清单里建一条任务；due 只能是今天 */
+  /** 在专注清单里建一条任务；due 日期不限 */
   focusCreateTask: (body: { title: string; content?: string; due: string }) =>
     http.post<FocusEntry>('/focus/tasks', body),
   /** 给落单任务补一条同名任务，凑成一对 */

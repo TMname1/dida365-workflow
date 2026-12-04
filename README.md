@@ -28,6 +28,16 @@
 - 列表顶部可按 **全部 / 有日期 / 无日期** 分类筛选（选择存在 `localStorage` 的 `dida365:category`）。
 - 折叠只影响展示，不影响「共 N 项」「已完成」的计数口径——它们跟着当前分类走。
 
+### 无日期任务可以拖动排序
+
+没有到期日的任务没有天然先后，顺序由你拖出来：
+
+- 只有**无日期**的行能拖（按住任意位置拖，光标是抓手）；有日期的一条由到期时间定位，拖不动，拖到它上面松手也不会有反应。
+- 拖动时目标行的上方/下方会出现一条薄荷色横线，松手就插到那儿；被拖的那行变淡。
+- 顺序存在服务端的 `task_order` 表（按 task id，`position` 越小越靠前），换设备还在，同步也不会冲掉；只改了没保存成功会在顶部提示，刷新后以后端为准。
+- **还没拖过的任务**（新同步进来的）排在无日期段的最前面，按优先级、标题排；拖过一次之后这一段就按你排的来。
+- 已勾选（收进「已勾选完成」）和正在聚焦的行不参与拖动，免得拖动抢掉选中描述文字的手势。
+
 ### 聚焦单个任务
 
 点任务行的任意空白处（标题、日期、行尾留白），这一行加薄荷色描边，**其它行淡下去**；再点它一次、或点顶部「退出聚焦 ✕」就恢复。
@@ -64,6 +74,17 @@ pnpm build             # 产物在 dist/，访问 http://127.0.0.1:8000
 ```
 
 示例数据清掉：`pnpm api:seed:clear`；先清空再灌：`pnpm api:seed:reset`。
+
+## 提交前检查（Git 钩子）
+
+`pnpm install` 时 husky 的 `prepare` 会挂上两个钩子（文件在 `.husky/`）：
+
+- **pre-commit**：用 gitleaks 扫暂存区，发现密钥 / 私钥 / JWT 就拦下本次提交。
+- **commit-msg**：用 commitlint 校验提交信息，规则在 `commitlint.config.mjs`。宽松口径——`type(scope)：中文描述`，全角冒号也认，标题不限长；只卡「type 属于白名单」和「描述非空」。
+
+gitleaks 不随 pnpm 安装，要先装：`winget install Gitleaks.Gitleaks`（或 `choco install gitleaks -y`）；装在非 PATH 位置就 `setx GITLEAKS_BIN "D:\tools\gitleaks.exe"`。**找不到 gitleaks 时提交会被直接拦下**（不让保护静默失效），提示里会给出装法。
+
+全历史扫一遍：`pnpm secret:scan`。确认这次改动干净、要跳过钩子：`git commit --no-verify`。
 
 ## 登录（单用户）
 
@@ -125,6 +146,8 @@ pnpm api:auth
 
 数据都可以从滴答重新同步回来——除了浏览器里的勾选状态，那是本地的，删了就没了。显示阈值存在 `task_pref` 表里（不在滴答里），删库会一起丢。
 
+老库里的废弃表（排期/容量/工时）和 `task` 的死列用 `uv run python src/server/scripts/cleanup_legacy.py` 清理：默认 dry-run，`--apply` 会先备份到 `data/backups/`。
+
 ## 目录结构
 
 ```
@@ -133,15 +156,15 @@ package.json / pnpm-lock.yaml     # 前端依赖与锁文件
 data/                             # 运行期数据（app.db / token.json）
 src/client/                       # Vue 3 + Tailwind
   api/       # fetch 封装与类型
-  stores/    # today.ts：任务列表 + localStorage 勾选 / 分类 / 聚焦
-  components/ # TaskItem.vue：任务行 + 行内聚焦、定位、还剩几天设置
-  lib/        # due.ts：剩余天数 / 是否折叠；dida.ts：网页版任务深链接
+  stores/    # today.ts：任务列表 + localStorage 勾选 / 分类 / 聚焦 + 拖动排序
+  components/ # TaskItem.vue：任务行 + 行内聚焦、定位、还剩几天设置、拖动排序
+  lib/        # due.ts：剩余天数 / 是否折叠；order.ts：拖动后的次序；dida.ts：网页版任务深链接
   views/     # TodayView / SettingsView
 src/server/                       # FastAPI + SQLite
   app/api/       # health / settings / tasks / sync / auth / focus
   app/dida/      # 滴答客户端（官方 Bearer）、web_client（网页版 Cookie）、OAuth、DTO
   app/services/  # reconcile（同步）、tasks_service（读）、focus（专注迁移）、scheduler、settings_store
-  scripts/       # dida_auth / seed_demo
+  scripts/       # dida_auth / seed_demo / cleanup_legacy（清废弃表与死列）
   tests/
 ```
 
@@ -150,7 +173,7 @@ src/server/                       # FastAPI + SQLite
 1. **范围**：`list_id` 是单个清单就只读它，是 `*` 就遍历全部清单（26 个清单 = 26 次 `project_data`）。**已归档的清单会被跳过**（清单对象上的 `closed: true`），`GET /api/lists` 也直接不返回它们，所以设置页下拉里选不到归档清单。
 2. **留下谁**（`dto.in_scope`，同步和读取各过滤一遍）：只看标签、不看到期日 —— 标签留空就不过滤（清单里的未完成任务全收），填了只保留带该标签的。两处都做，是为了改了标签但还没重新同步时，页面上不会残留旧任务。
 3. **消失即删除**：`project_data` 只返回未完成任务，所以本次没返回的旧任务一律视为完成/删除，直接 `deleted_at` 标记，不再单条回查；标记范围限定在本次扫描的清单内。
-4. **排序**：`due_date` 升序、`NULL` 最后、同一天按优先级降序；没有到期日的任务永远垫底。
+4. **排序**：`due_date` 升序、`NULL` 最后、同一天按优先级降序；没有到期日的排在最后，段内按拖动排序的 `position`（`task_order` 表），没拖过的按优先级、标题排在这一段最前面。
 
 ## 专注记录（可选，唯一会写回滴答的功能）
 
@@ -187,7 +210,7 @@ src/server/                       # FastAPI + SQLite
 ## 测试
 
 ```bash
-pnpm api:test      # 96 条：登录门禁/限流 + 同步范围（含跳过归档）+ 读取过滤/排序 + 设置 + 授权回跳 + 示例数据清理 + 专注配对与迁移
+pnpm api:test      # 116 条：登录门禁/限流 + 同步范围（含跳过归档）+ 读取过滤/排序/拖动排序 + 设置 + 授权回跳 + 示例数据清理 + 专注配对与迁移 + 老库结构清理
 pnpm api:lint      # ruff
 pnpm test:unit     # 前端单测
 pnpm build         # 类型检查 + 构建

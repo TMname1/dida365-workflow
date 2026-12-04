@@ -1,0 +1,3 @@
+#!/bin/sh
+# 校验提交信息格式，规则见根目录 commitlint.config.mjs
+pnpm exec commitlint --edit "$1"

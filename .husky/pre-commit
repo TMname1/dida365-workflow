@@ -1,0 +1,26 @@
+#!/bin/sh
+# 提交前扫描「暂存区」，拦下密钥 / 凭证 / 私钥，防止入库。
+# 依赖 gitleaks >= 8.19（提供 `git --staged` 子命令）。
+
+if command -v gitleaks >/dev/null 2>&1; then
+  GITLEAKS="$(command -v gitleaks)"
+elif [ -n "$GITLEAKS_BIN" ] && [ -x "$GITLEAKS_BIN" ]; then
+  GITLEAKS="$GITLEAKS_BIN"
+else
+  cat <<'EOF'
+
+✖ 没找到 gitleaks，本次提交已被拦下（避免密钥被提交进去）。
+
+  装一个（二选一）：
+    winget install Gitleaks.Gitleaks
+    choco install gitleaks -y
+
+  已经装在非 PATH 位置的话，指定路径（重开终端生效）：
+    setx GITLEAKS_BIN "D:\tools\gitleaks.exe"
+
+  确认本次改动干净、要临时跳过所有钩子：git commit --no-verify
+EOF
+  exit 1
+fi
+
+"$GITLEAKS" git --staged --redact --verbose --no-banner --config .gitleaks.toml

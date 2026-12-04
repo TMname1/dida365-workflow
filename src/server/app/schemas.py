@@ -53,6 +53,20 @@ class TaskOut(BaseModel):
     is_all_day: bool
     # 「还剩 N 天起才显示」；None = 不折叠，一直显示
     reveal_days: int | None = None
+    # 无日期任务的手动顺序（越小越靠前）；None = 还没拖过
+    sort_order: int | None = None
+
+
+class TaskOrderIn(BaseModel):
+    """按从前往后的顺序给出无日期任务的 id（通常是当前视图里的整段）。"""
+
+    ids: list[str]
+
+
+class TaskOrderOut(BaseModel):
+    """落库后的顺序，前端可用它校正本地列表。"""
+
+    ids: list[str]
 
 
 class TaskDetailOut(BaseModel):

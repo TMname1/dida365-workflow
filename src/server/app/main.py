@@ -23,7 +23,10 @@ from app.services import scheduler, sessions, settings_store
 
 # 不需要登录就能访问的路径（带 /api 前缀）。
 # 注意 /api/auth/callback 不在里面：授权回跳发生在已登录的浏览器里，Cookie 会带上。
-PUBLIC_PATHS = frozenset({"/api/login", "/api/logout", "/api/me"})
+# /api/health 必须公开：容器健康检查（docker healthcheck）和部署后的
+# `curl https://<域名>/api/health` 都拿不到 Cookie，被拦成 401 就等于永远不健康。
+# 它只返回 ok / db / dida_configured / token_ready / version，不含任何用户数据。
+PUBLIC_PATHS = frozenset({"/api/health", "/api/login", "/api/logout", "/api/me"})
 
 # 接口文档也保护起来：它会把所有路由结构列出来，不登录没必要看到。
 PROTECTED_EXTRA = frozenset({"/docs", "/redoc", "/openapi.json"})

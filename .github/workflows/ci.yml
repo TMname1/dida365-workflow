@@ -107,9 +107,9 @@ jobs:
     name: 端到端（非阻塞）
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # 暂时不阻塞合并：当前 e2e/app.spec.ts 断言的是「计划页」内容，但加了登录守卫之后，
-    # 没有登录态时 router.beforeEach 一定会跳 /login（见 src/client/router/index.ts），
-    # 这条用例在 CI 里跑不过。等它改成断言登录页、或用 storageState 注入登录态，再删掉这一行。
+    # 用例已改成断言登录页（加了登录守卫后，未登录访问 / 必被 router.beforeEach 踢到 /login，
+    # 见 src/client/router/index.ts），本地按 CI 的 preview 方式实测通过。
+    # 先留 continue-on-error 观察几轮真实 CI，稳定后再删掉这一行改成阻塞。
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4

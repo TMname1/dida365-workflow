@@ -1,0 +1,40 @@
+# 构建上下文瘦身 + 防止本地密钥/数据进镜像
+# 注意：dist 必须排除，镜像里的 dist 只来自 stage 1 的构建产物，
+# 免得把本地那份过期产物 COPY 进去（Dockerfile 用的是 --from=web）。
+
+node_modules
+.venv
+dist
+dist-ssr
+data
+
+# 密钥：一律不进构建上下文
+.env
+.env.*
+!.env.example
+
+.git
+.github
+.husky
+.workbuddy
+.code-review-graph
+.vscode
+
+e2e
+playwright-report
+test-results
+coverage
+__screenshots__
+
+*.log
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+.mypy_cache
+*.tsbuildinfo
+.eslintcache
+
+README.md
+README.*.md
+AGENTS.md

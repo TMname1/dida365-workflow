@@ -1,0 +1,17 @@
+# gitleaks 配置：pre-commit 钩子扫暂存区和 `pnpm secret:scan` 扫全历史都用这份。
+# 需要 gitleaks >= 8.19（提供 `git --staged` 子命令）。
+title = "dida365-workflow"
+minVersion = "8.19.0"
+
+[extend]
+# 继承官方默认规则集（各家云厂商 key、私钥、JWT、通用高熵串等）
+useDefault = true
+
+[[allowlists]]
+description = "模板文件的取值全是空的或「改成一个你自己的密码」这类说明文字"
+paths = ['''^\.env\.example$''']
+
+[[allowlists]]
+description = "部署文档里的占位写法，如 DIDA_CLIENT_SECRET=你的client_secret"
+regexTarget = "line"
+regexes = ['''你的(client_secret|web_token|token)''']

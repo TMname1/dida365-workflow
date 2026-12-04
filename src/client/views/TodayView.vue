@@ -37,6 +37,9 @@ const split = computed(() => splitTasks(filtered.value, store.day, store.isDone)
 const pendingExpanded = ref(false)
 const doneExpanded = ref(false)
 
+/** 可见的无日期任务数：够两条才值得提示"可以拖动排序" */
+const draggableCount = computed(() => split.value.visible.filter((task) => task.due === null).length)
+
 /** 分类里的完成数：跟着筛选走，避免出现「已完成 3 / 1」 */
 const filteredDone = computed(() => filtered.value.filter((task) => store.isDone(task.id)).length)
 
@@ -164,6 +167,10 @@ onMounted(store.load)
       </p>
 
       <template v-else>
+        <p v-if="draggableCount >= 2" class="mb-2 text-[11px] text-mist-400/70">
+          无日期的任务可以按住拖动排序，顺序会存在服务端
+        </p>
+
         <ul v-if="split.visible.length > 0" class="space-y-2">
           <TaskItem v-for="task in split.visible" :key="task.id" :task="task" />
         </ul>
@@ -193,7 +200,7 @@ onMounted(store.load)
     </template>
 
     <p v-if="listId && tasks.length > 0" class="mt-6 text-[11px] leading-relaxed text-mist-400">
-      勾选和聚焦只记在这台浏览器里，不会写回滴答，第二天自动清空；显示阈值存在服务端，跟着任务走。
+      勾选和聚焦只记在这台浏览器里，不会写回滴答，第二天自动清空；显示阈值和无日期任务的拖动顺序存在服务端，跟着任务走。
     </p>
   </div>
 </template>

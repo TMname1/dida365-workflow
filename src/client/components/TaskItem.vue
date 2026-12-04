@@ -19,7 +19,81 @@ const focused = computed(() => store.isFocused(props.task.id))
 /** 别人被聚焦时，这一条变暗但还能点（点它就换成它聚焦） */
 const dimmed = computed(() => store.isDimmed(props.task.id))
 
+/** 正在编辑「还剩几天才显示」：编辑中不拖，免得抢输入框的手势 */
+const editing = ref(false)
+
 const link = computed(() => taskUrl(props.task.project_id, props.task.id))
+
+/**
+ * 能不能拖：只有无日期的任务有"顺序"可言；已完成/聚焦/正在编辑的行也不拖，
+ * 免得拖动抢掉选中描述文字、点输入框的手势。
+ */
+const canDrag = computed(
+  () => props.task.due === null && !done.value && !focused.value && !editing.value,
+)
+const dragging = computed(() => store.draggingId === props.task.id)
+/** 正在拖的任务要插到这一条的哪一边：'before' / 'after' / null */
+const dropSide = computed(() => {
+  const target = store.dropTarget
+  if (target === null || target.id !== props.task.id) return null
+  return target.after ? 'after' : 'before'
+})
+
+/** 拖动结束紧跟的那次 click 是"松手"而不是"点击"，别让它切了聚焦 */
+let dragEndedAt = 0
+
+function onRowClick(): void {
+  if (Date.now() - dragEndedAt < 200) return
+  store.toggleFocus(props.task.id)
+}
+
+function onDragStart(event: DragEvent): void {
+  if (!canDrag.value) {
+    event.preventDefault()
+    return
+  }
+  store.beginDrag(props.task.id)
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    // Firefox 不设数据就不会真正开始拖
+    event.dataTransfer.setData('text/plain', props.task.id)
+  }
+}
+
+function onDragOver(event: DragEvent): void {
+  // 不在拖、或这一条不能拖（有日期 / 已完成）→ 不接受放置，等于"只能落在无日期段"
+  if (store.draggingId === null || !canDrag.value) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  store.hoverTarget(props.task.id, event.clientY > rect.top + rect.height / 2)
+}
+
+function onDrop(event: DragEvent): void {
+  if (store.draggingId === null) return
+  event.preventDefault()
+  dragEndedAt = Date.now()
+
+  // 用 dragover 算好的落点：指示线画在哪就插到哪，不会"看到在上、放进在下"
+  const target = store.dropTarget
+  if (target !== null && target.id === props.task.id) {
+    store.dropOn(target.id, target.after)
+    return
+  }
+  // 没经过 dragover（极快的一拖一放）时按松手位置兜底
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  store.dropOn(props.task.id, event.clientY > rect.top + rect.height / 2)
+}
+
+function onDragEnd(): void {
+  dragEndedAt = Date.now()
+  store.cancelDrag()
+}
+
+const rowTitle = computed(() => {
+  const hint = focused.value ? '点击取消聚焦' : '点击聚焦这个任务'
+  return canDrag.value ? `${hint}，按住拖动可排序` : hint
+})
 
 /** 聚焦时展示的描述：读取中 / 没有描述 / 正文 / 失败 */
 const detail = computed(() => store.detailOf(props.task.id))
@@ -48,6 +122,14 @@ const rowClass = computed(() => {
   return 'border-ink-700/80 bg-ink-900/70 hover:border-ink-600'
 })
 
+/** 拖动相关的观感：被拖的那条变淡，落点行在自己的上/下边缘显示一条线 */
+const dragClass = computed(() => {
+  if (dragging.value) return 'opacity-40'
+  if (dropSide.value === 'before') return 'drop-before'
+  if (dropSide.value === 'after') return 'drop-after'
+  return ''
+})
+
 /**
  * 日期描述：
  * - 逾期：`已逾期3天`
@@ -71,7 +153,6 @@ const due = computed<{ text: string; cls: string }>(() => {
   }
 })
 
-const editing = ref(false)
 // type="number" 的 v-model 会给 number（清空时是空字符串），所以这里不能当 string 用
 const draft = ref<string | number>('')
 const saveError = ref<string | null>(null)
@@ -111,10 +192,19 @@ function saveDraft(): void {
 
 <template>
   <li
-    class="group flex cursor-pointer items-start gap-4 rounded-xl border px-4 py-3.5 transition duration-200"
-    :class="rowClass"
-    :title="focused ? '点击取消聚焦' : '点击聚焦这个任务'"
-    @click="store.toggleFocus(task.id)"
+    class="group relative flex items-start gap-4 rounded-xl border px-4 py-3.5 transition duration-200"
+    :class="[
+      rowClass,
+      dragClass,
+      canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
+    ]"
+    :title="rowTitle"
+    :draggable="canDrag"
+    @click="onRowClick"
+    @dragstart="onDragStart"
+    @dragover="onDragOver"
+    @drop="onDrop"
+    @dragend="onDragEnd"
   >
     <button
       class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition"
@@ -282,3 +372,26 @@ function saveDraft(): void {
     </div>
   </li>
 </template>
+
+<style scoped>
+/* 落点指示线：画在行的上/下边缘，比改 border 宽度稳（不会挤动布局） */
+.drop-before::before,
+.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0.75rem;
+  right: 0.75rem;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--color-mint-400);
+  pointer-events: none;
+}
+
+.drop-before::before {
+  top: -5px;
+}
+
+.drop-after::after {
+  bottom: -5px;
+}
+</style>

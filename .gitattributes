@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# husky 钩子：必须是 LF，CRLF 会让 Git Bash 报 bad interpreter
+.husky/** text eol=lf

@@ -1,12 +1,9 @@
-"""请求/响应模型。对外一律用 hours（小时），内部用 minutes。
-
-注意：本文件不能启用 `from __future__ import annotations`——
-CapacityOut 的字段名与类型名同为 date，延迟求值会把注解解析成 None。
-"""
+"""请求/响应模型。"""
 
 from datetime import date as DateType
+from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class HealthOut(BaseModel):
@@ -17,48 +14,32 @@ class HealthOut(BaseModel):
     version: str
 
 
+class LoginIn(BaseModel):
+    """单用户登录：账号密码来自 .env，不在数据库里。"""
+
+    username: str
+    password: str
+
+
+class MeOut(BaseModel):
+    """当前登录态。未登录时 authenticated=False，前端据此跳登录页。"""
+
+    authenticated: bool
+    username: str | None = None
+
+
 class SettingsOut(BaseModel):
-    sched_tags: list[str]
-    plan_project_name: str
-    default_daily_hours: float
-    buffer_ratio: float
-    infeasible_ratio: float
-    max_task_day_hours: float
-    min_slice_minutes: int
-    horizon_days: int
-    retention_days: int
-    workday: list[str]
-    progress_mode: str
+    """三项设置：读哪个清单、过滤哪个标签、哪个清单放专注配对任务。"""
+
+    list_id: str
+    filter_tag: str
+    focus_list_id: str
 
 
 class SettingsPatch(BaseModel):
-    sched_tags: list[str] | None = None
-    plan_project_name: str | None = None
-    default_daily_hours: float | None = Field(default=None, ge=0, le=24)
-    buffer_ratio: float | None = Field(default=None, gt=0, le=1)
-    infeasible_ratio: float | None = Field(default=None, gt=0, le=1)
-    max_task_day_hours: float | None = Field(default=None, gt=0, le=24)
-    min_slice_minutes: int | None = Field(default=None, ge=5, le=120)
-    horizon_days: int | None = Field(default=None, ge=1, le=30)
-    retention_days: int | None = Field(default=None, ge=1, le=90)
-    workday: list[str] | None = None
-    progress_mode: str | None = None
-
-
-class CapacityIn(BaseModel):
-    minutes: int = Field(ge=0, le=24 * 60)
-    note: str | None = None
-
-
-class CapacityBulkIn(BaseModel):
-    items: list[dict]
-
-
-class CapacityOut(BaseModel):
-    date: DateType
-    minutes: int
-    hours: float
-    source: str  # explicit | default
+    list_id: str | None = None
+    filter_tag: str | None = None
+    focus_list_id: str | None = None
 
 
 class TaskOut(BaseModel):
@@ -69,66 +50,176 @@ class TaskOut(BaseModel):
     priority: int
     status: int
     tags: list[str]
-    estimate_hours: float | None
-    spent_hours: float
-    remaining_hours: float | None
-    remaining_source: str
-    progress: int | None
-    items_total: int
-    items_done: int
-    in_schedule: bool
-    excluded_reason: str | None
+    is_all_day: bool
+    # 「还剩 N 天起才显示」；None = 不折叠，一直显示
+    reveal_days: int | None = None
+    # 无日期任务的手动顺序（越小越靠前）；None = 还没拖过
+    sort_order: int | None = None
 
 
-class EstimateIn(BaseModel):
-    estimate_hours: float = Field(gt=0, le=200)
+class TaskOrderIn(BaseModel):
+    """按从前往后的顺序给出无日期任务的 id（通常是当前视图里的整段）。"""
+
+    ids: list[str]
 
 
-class EstimateBulkItem(BaseModel):
+class TaskOrderOut(BaseModel):
+    """落库后的顺序，前端可用它校正本地列表。"""
+
+    ids: list[str]
+
+
+class TaskDetailOut(BaseModel):
+    """聚焦某个任务时返回的详细描述；`content=None` = 滴答里没写描述。"""
+
+    id: str
+    content: str | None = None
+
+
+class TaskRevealIn(BaseModel):
+    """PUT 的请求体：必须显式给出字段（null 表示清除阈值）。"""
+
+    reveal_days: int | None
+
+
+class TaskRevealOut(BaseModel):
     task_id: str
-    estimate_hours: float = Field(gt=0, le=200)
+    reveal_days: int | None = None
 
 
-class EstimateBulkIn(BaseModel):
-    items: list[EstimateBulkItem]
+class SyncStatsOut(BaseModel):
+    lists: int = 1
+    archived: int = 0
+    fetched: int
+    created: int
+    updated: int
+    skipped: int
+    removed: int
 
 
-class PlanItemOut(BaseModel):
-    id: int | None = None
+# —— 专注记录迁移 ——
+
+
+class FocusPairOut(BaseModel):
+    """一对可迁移的任务：早的当开始、晚的当结束。"""
+
+    title: str
+    start_at: datetime
+    end_at: datetime
+    minutes: int
+    start_task_id: str
+    end_task_id: str
+
+
+class FocusSkipOut(BaseModel):
+    """被护栏拦下的任务（原样保留，不动）。"""
+
+    title: str
+    task_id: str
+    reason: str
+
+
+class FocusPreviewOut(BaseModel):
+    list_id: str
+    web_token_ready: bool
+    pairs: list[FocusPairOut]
+    skipped: list[FocusSkipOut]
+
+
+class FocusStatsOut(BaseModel):
+    pairs: int = 0
+    recorded: int = 0
+    completed: int = 0
+    skipped: int = 0
+    failed: int = 0
+
+
+class FocusRunOut(BaseModel):
+    status: str
+    message: str | None = None
+    stats: FocusStatsOut | None = None
+
+
+class FocusRowOut(BaseModel):
+    title: str
+    start_at: datetime
+    end_at: datetime
+    state: str
+    focus_id: str
+    last_error: str | None = None
+
+
+class FocusStatusOut(BaseModel):
+    status: str  # never / running / ok / error
+    trigger: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    stats: dict | None = None
+    error: str | None = None
+    web_token_ready: bool = False
+    focus_list_id: str = ""
+    recent: list[FocusRowOut] = []
+
+
+# —— 时间记录：手动建任务 / 补配对 ——
+
+
+class FocusOpenTaskOut(BaseModel):
+    """专注清单里还没配成对的一条任务。"""
+
     task_id: str
     title: str
-    date: DateType
-    hours: float
-    reason: str
-    status: str
-    origin: str
-    dida_task_id: str | None = None
+    due: datetime
+    content: str = ""
+    is_all_day: bool = False
+    # 为什么它还没被合并：unpaired / future / too_short / too_long / all_day
+    reason: str = ""
 
 
-class DayOut(BaseModel):
-    date: DateType
-    capacity_hours: float
-    limit_hours: float
-    planned_hours: float
-    status: str
+class FocusOpenPairOut(BaseModel):
+    """已配好、还没被合并成记录的一对（只读展示）。"""
+
+    title: str
+    start_at: datetime
+    end_at: datetime
+    minutes: int
 
 
-class PlanOut(BaseModel):
-    date: DateType
-    version: int
-    risk_level: str
-    advice: str
-    items: list[PlanItemOut]
-    days: list[DayOut]
-    unplanned: list[dict]
-    unconfirmed: list[dict]
-    planned_hours: float
-    capacity_hours: float
-    unchanged: bool = False
-    guard_triggered: bool = False
+class FocusOpenTasksOut(BaseModel):
+    list_id: str
+    list_name: str
+    min_minutes: int
+    max_minutes: int
+    now: datetime
+    tasks: list[FocusOpenTaskOut]
+    pairs: list[FocusOpenPairOut] = []
 
 
-class RegenerateIn(BaseModel):
-    scope: str = "all"  # all | today
-    force: bool = False
-    date: DateType | None = None
+class FocusEntryIn(BaseModel):
+    """新建任务：`due` 日期不限（带不带时区都行，不带按本地时区解释）。"""
+
+    title: str
+    content: str = ""
+    due: datetime
+
+
+class FocusEntryOut(BaseModel):
+    task_id: str
+    title: str
+    due: datetime
+
+
+class FocusPairIn(BaseModel):
+    due: datetime
+
+
+class FocusPairCreatedOut(BaseModel):
+    """补完配对后的结果：新任务 + 这一对最终会写成的专注记录。"""
+
+    created: FocusEntryOut
+    title: str
+    start_at: datetime
+    end_at: datetime
+    minutes: int
+    # True = 结束时间还没到，要等下一轮（明天 00:00）才会合并成专注记录
+    will_wait: bool = False

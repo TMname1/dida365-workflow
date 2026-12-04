@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import NoSuchTableError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
 from app.models import Base
+
+log = logging.getLogger(__name__)
+
+# 老库里这 9 个废弃列是 NOT NULL 且没有 DEFAULT，模型已经不再声明它们，
+# 所以「库没清就换代码」会在插入时报 NOT NULL constraint failed。
+_LEGACY_COLUMN = "items_total"
 
 _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
@@ -24,6 +33,23 @@ def _apply_pragmas(engine: Engine) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
+
+
+def _warn_if_stale_schema(engine: Engine) -> None:
+    """老库还带着已废弃的列时提醒一句。
+
+    只 warn 不自动改：DDL 是不可逆操作，必须由人显式跑清理脚本（脚本会先备份）。
+    """
+    try:
+        columns = {column["name"] for column in sa_inspect(engine).get_columns("task")}
+    except NoSuchTableError:
+        return
+    if _LEGACY_COLUMN in columns:
+        log.warning(
+            "数据库仍是旧结构（task 表还有 %s 等废弃列），写入任务会报 NOT NULL 约束错误。"
+            "请先停掉后端，运行 scripts/cleanup_legacy.py --apply",
+            _LEGACY_COLUMN,
+        )
 
 
 def init_engine(db_path: Path | str | None = None, *, create: bool = True) -> Engine:
@@ -50,6 +76,7 @@ def init_engine(db_path: Path | str | None = None, *, create: bool = True) -> En
 
     if create:
         Base.metadata.create_all(engine)
+    _warn_if_stale_schema(engine)
     return engine
 
 

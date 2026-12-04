@@ -1,0 +1,143 @@
+# 持续集成：密钥扫描 + 后端 + 前端，三个必过；端到端暂时非阻塞（原因见 e2e job）。
+#
+# 和本地钩子的分工：
+#   - .husky/pre-commit 只扫「暂存区」，快，挡增量；
+#   - 这里的 secret-scan 扫「全历史」，慢，当唯一防线兜住历史存量。
+# 命令全部来自 package.json，不在这里另写一套，避免本地和 CI 口径漂移。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 最小权限：只需要读代码
+permissions:
+  contents: read
+
+# 同一分支重复触发时取消旧的一轮，省 runner
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 与 .gitleaks.toml 的 minVersion 对齐（git / dir 子命令是 8.19 才有的）
+  GITLEAKS_VERSION: 8.21.2
+
+jobs:
+  secret-scan:
+    name: 密钥扫描（全历史）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 必须 0：默认浅克隆只拿一个提交，全历史扫描就等于只扫了 HEAD
+          fetch-depth: 0
+
+      - name: 安装 gitleaks
+        # 不用 gitleaks-action：它对组织仓库要 license，直接下二进制没有这个约束
+        run: |
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks version
+
+      - name: 扫描历史
+        # 命中即返回非 0（gitleaks 默认 exit-code=1），--redact 保证日志里不出现明文
+        run: ./gitleaks git --redact --verbose --no-banner --config .gitleaks.toml
+
+  api:
+    name: 后端（ruff + pytest）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+          enable-cache: true
+
+      - name: 装依赖
+        # 默认包含 dev 组（pytest / respx / ruff）
+        run: uv sync
+
+      - name: ruff check
+        run: uv run ruff check src/server
+
+      - name: ruff format
+        run: uv run ruff format --check src/server
+
+      - name: pytest
+        # 用例自己设 AUTH_USERNAME 等环境变量（见 tests/conftest.py），不依赖仓库里的 .env
+        run: uv run pytest -q
+
+  client:
+    name: 前端（类型 + 构建 + 单测）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        # 版本由 package.json 的 packageManager 字段决定，不用手写
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: 装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 类型检查
+        # pnpm build 内部也会跑一次 vue-tsc；这里单独跑是为了报错更清楚、也防以后改 build 脚本时漏检
+        run: pnpm type-check
+
+      - name: 构建
+        run: pnpm build
+
+      - name: 单测
+        run: pnpm vitest run
+
+  e2e:
+    name: 端到端（非阻塞）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # 用例已改成断言登录页（加了登录守卫后，未登录访问 / 必被 router.beforeEach 踢到 /login，
+    # 见 src/client/router/index.ts），本地按 CI 的 preview 方式实测通过。
+    # 先留 continue-on-error 观察几轮真实 CI，稳定后再删掉这一行改成阻塞。
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # 只装 chromium：用例和浏览器内核无关，装三个太慢
+      - name: 装浏览器
+        run: pnpm exec playwright install --with-deps chromium
+
+      # playwright.config.ts 在 CI 下用 `pnpm preview`（端口 4173）托管，必须先有 dist
+      - name: 构建
+        run: pnpm build
+
+      - name: 跑 e2e
+        run: pnpm exec playwright test --project=chromium
+
+      - name: 失败时上传报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

@@ -1,53 +1,3 @@
-export interface PlanItem {
-  id: number | null
-  task_id: string
-  title: string
-  date: string
-  hours: number
-  reason: string
-  status: 'planned' | 'in_progress' | 'done' | 'skipped' | 'cancelled'
-  origin: string
-  dida_task_id: string | null
-}
-
-export interface DayPlan {
-  date: string
-  capacity_hours: number
-  limit_hours: number
-  planned_hours: number
-  status: string
-}
-
-export interface Unplanned {
-  task_id: string
-  title: string
-  remaining_hours: number
-  reason: string
-}
-
-export interface Unconfirmed {
-  plan_item_id: number
-  task_id: string
-  date: string
-  hours: number
-  title: string
-}
-
-export interface Plan {
-  date: string
-  version: number
-  risk_level: 'ok' | 'tight' | 'infeasible'
-  advice: string
-  items: PlanItem[]
-  days: DayPlan[]
-  unplanned: Unplanned[]
-  unconfirmed: Unconfirmed[]
-  planned_hours: number
-  capacity_hours: number
-  unchanged: boolean
-  guard_triggered: boolean
-}
-
 export interface TaskRow {
   id: string
   title: string
@@ -56,36 +6,26 @@ export interface TaskRow {
   priority: number
   status: number
   tags: string[]
-  estimate_hours: number | null
-  spent_hours: number
-  remaining_hours: number | null
-  remaining_source: string
-  progress: number | null
-  items_total: number
-  items_done: number
-  in_schedule: boolean
-  excluded_reason: string | null
+  is_all_day: boolean
+  /** 「还剩 N 天起才显示」；null = 不折叠，一直显示 */
+  reveal_days: number | null
+  /** 无日期任务的手动顺序（越小越靠前）；null = 还没拖过 */
+  sort_order: number | null
 }
 
-export interface CapacityRow {
-  date: string
-  minutes: number
-  hours: number
-  source: 'explicit' | 'default'
+/** 聚焦任务时按需读取的详细描述；content 为 null = 滴答里没写描述 */
+export interface TaskDetail {
+  id: string
+  content: string | null
 }
 
 export interface AppSettings {
-  sched_tags: string[]
-  plan_project_name: string
-  default_daily_hours: number
-  buffer_ratio: number
-  infeasible_ratio: number
-  max_task_day_hours: number
-  min_slice_minutes: number
-  horizon_days: number
-  retention_days: number
-  workday: string[]
-  progress_mode: string
+  /** 要读取的滴答清单 ID；`*` 表示遍历全部清单 */
+  list_id: string
+  /** 只保留带这个标签的任务；空字符串表示不过滤 */
+  filter_tag: string
+  /** 放「开始/结束」成对任务的清单；每天 00:00 转成专注记录 */
+  focus_list_id: string
 }
 
 export interface Health {
@@ -103,13 +43,142 @@ export interface AuthStatus {
   redirect_uri: string
 }
 
+/** 登录态：GET /api/me 的返回，也是登录接口的返回。 */
+export interface MeOut {
+  authenticated: boolean
+  username: string | null
+}
+
 export interface SyncStats {
-  projects: number
+  /** 本次扫描了几个清单（选「全部清单」时是未归档清单数） */
+  lists: number
+  /** 因为已归档被跳过的清单数 */
+  archived: number
   fetched: number
   created: number
   updated: number
-  completed: number
+  skipped: number
+  removed: number
+}
+
+export interface ListItem {
+  id: string
+  name: string
+  /** 所属分组（文件夹）；同一分组的清单共用这个 ID */
+  group_id: string | null
+}
+
+/** 一对可迁移的任务：早的当开始、晚的当结束 */
+export interface FocusPair {
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
+  start_task_id: string
+  end_task_id: string
+}
+
+/** 被护栏拦下的任务（会保留在清单里，不删） */
+export interface FocusSkip {
+  title: string
+  task_id: string
+  /** no_due_date / all_day / future / too_short / too_long / unpaired */
+  reason: string
+}
+
+export interface FocusPreview {
+  list_id: string
+  web_token_ready: boolean
+  pairs: FocusPair[]
+  skipped: FocusSkip[]
+}
+
+export interface FocusStats {
+  pairs: number
+  recorded: number
+  /** 被删掉的任务条数 */
   deleted: number
-  untagged: number
-  stale: boolean
+  /** 旧版日志里的字段（那时是"标记完成"），只用于读历史记录兜底 */
+  completed?: number
+  skipped: number
+  failed: number
+}
+
+export interface FocusRun {
+  /** ok / partial / running */
+  status: string
+  message: string | null
+  stats: FocusStats | null
+}
+
+export interface FocusRow {
+  title: string
+  start_at: string
+  end_at: string
+  /** pending / recorded / done / failed */
+  state: string
+  focus_id: string
+  last_error: string | null
+}
+
+export interface FocusStatus {
+  /** never / running / ok / partial / error */
+  status: string
+  trigger: string | null
+  started_at: string | null
+  finished_at: string | null
+  stats: FocusStats | null
+  error: string | null
+  web_token_ready: boolean
+  focus_list_id: string
+  recent: FocusRow[]
+}
+
+/** 专注清单里还没配成对的一条任务 */
+export interface FocusOpenTask {
+  task_id: string
+  title: string
+  due: string
+  content: string
+  is_all_day: boolean
+  /** 为什么还没合并：unpaired / future / too_short / too_long / all_day */
+  reason: string
+}
+
+/** 已配好、还没被合并成专注记录的一对 */
+export interface FocusOpenPair {
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
+}
+
+export interface FocusOpenTasks {
+  list_id: string
+  list_name: string
+  /** 配对时长的合法区间（分钟），与后端 focus_min/max_minutes 一致 */
+  min_minutes: number
+  max_minutes: number
+  /** 后端此刻的本地时间，用它的日期当「今天」 */
+  now: string
+  tasks: FocusOpenTask[]
+  /** 已经配好、只等下一轮合并的（含昨天遗留的） */
+  pairs: FocusOpenPair[]
+}
+
+export interface FocusEntry {
+  task_id: string
+  title: string
+  due: string
+}
+
+/** 补完配对的结果：新任务 + 这一对最终会写成的专注记录 */
+export interface FocusPairCreated {
+  created: FocusEntry
+  title: string
+  start_at: string
+  end_at: string
+  minutes: number
+  /** true = 结束时间还没到，要等下一轮才合并成专注记录 */
+  will_wait: boolean
 }

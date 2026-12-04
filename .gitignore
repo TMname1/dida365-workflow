@@ -53,6 +53,8 @@ env/
 .env
 .env.*
 !.env.example
+# 部署模板：deploy/.env.example、deploy/.env.prod.example、scripts/.env.deploy.example
+!.env.*.example
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
@@ -62,5 +64,7 @@ htmlcov/
 
 # workbuddy
 .workbuddy/
+# code-review-graph 本地图谱缓存
+.code-review-graph/
 # runtime data
 /data/

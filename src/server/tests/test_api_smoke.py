@@ -1,4 +1,4 @@
-"""接口冒烟：健康检查、容量读写、设置读写、任务列表。"""
+"""接口冒烟：健康检查、设置读写、任务列表与排序。"""
 
 from __future__ import annotations
 
@@ -14,71 +14,195 @@ def test_health(client) -> None:
     assert body["token_ready"] is False
 
 
+def test_auth_callback_redirects_to_frontend_origin(client, monkeypatch) -> None:
+    """授权完成后必须回到前端（5173），不能留在后端端口读到过期的 dist/。"""
+    monkeypatch.setenv("FRONTEND_ORIGIN", "http://127.0.0.1:5173")
+
+    from app.config import reload_settings
+
+    reload_settings()
+    resp = client.get("/api/auth/callback", params={"code": "bad"}, follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("http://127.0.0.1:5173/?auth=")
+
+
+def test_auth_callback_falls_back_to_self_when_origin_empty(client, monkeypatch) -> None:
+    """单端口生产模式：FRONTEND_ORIGIN 留空就回跳自身。"""
+    monkeypatch.setenv("FRONTEND_ORIGIN", "")
+
+    from app.config import reload_settings
+
+    reload_settings()
+    resp = client.get("/api/auth/callback", params={"code": "bad"}, follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"].startswith("/?auth=")
+
+
 def test_settings_defaults_and_patch(client) -> None:
     resp = client.get("/api/settings")
     assert resp.status_code == 200
-    assert resp.json()["min_slice_minutes"] == 30
-    assert resp.json()["sched_tags"] == ["sched"]
+    assert resp.json() == {"list_id": "", "filter_tag": "", "focus_list_id": ""}
 
-    resp = client.patch("/api/settings", json={"buffer_ratio": 0.7, "sched_tags": ["plan"]})
+    resp = client.patch("/api/settings", json={"list_id": " 6b0a6b6bf9253c461373d6e9 "})
     assert resp.status_code == 200
-    assert resp.json()["buffer_ratio"] == 0.7
-    assert resp.json()["sched_tags"] == ["plan"]
+    assert resp.json()["list_id"] == "6b0a6b6bf9253c461373d6e9"
+    assert resp.json()["filter_tag"] == ""
 
-
-def test_capacity_falls_back_to_default(client) -> None:
-    today = date.today()
-    resp = client.get(f"/api/capacity?from={today}&to={today + timedelta(days=2)}")
-    assert resp.status_code == 200
-    rows = resp.json()
-    assert len(rows) == 3
-    assert all(r["source"] == "default" for r in rows)
-    assert rows[0]["minutes"] == 240  # 默认 4h
-
-
-def test_capacity_set_and_readback(client) -> None:
-    day = date.today()
-    resp = client.put(f"/api/capacity/{day}", json={"minutes": 180})
-    assert resp.status_code == 200
-    assert resp.json()["minutes"] == 180
-    assert resp.json()["source"] == "explicit"
-
-    resp = client.get(f"/api/capacity?from={day}&to={day}")
-    assert resp.json()[0]["minutes"] == 180
+    resp = client.patch("/api/settings", json={"filter_tag": "sched"})
+    assert resp.json() == {
+        "list_id": "6b0a6b6bf9253c461373d6e9",
+        "filter_tag": "sched",
+        "focus_list_id": "",
+    }
 
 
 def test_tasks_empty_initially(client) -> None:
-    resp = client.get("/api/tasks?scope=pool")
+    resp = client.get("/api/tasks")
     assert resp.status_code == 200
     assert resp.json() == []
 
 
-def test_task_estimate_flow(client) -> None:
+def test_tasks_sorted_by_due_date_with_nulls_last(client) -> None:
+    from app.db import session_scope
+    from app.models import Task
+
+    today = date.today()
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(id="no-due", project_id="p1", title="没有到期日", tags=["sched"]),
+                Task(
+                    id="later",
+                    project_id="p1",
+                    title="后天",
+                    due_date=today + timedelta(days=2),
+                    tags=["sched"],
+                ),
+                Task(id="sooner", project_id="p1", title="今天", due_date=today, tags=["sched"]),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": "sched"})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["sooner", "later", "no-due"]
+
+
+def test_only_tagged_tasks_kept(client) -> None:
+    """只看标签、不看日期：没标签的（哪怕是今天到期）都丢掉。"""
+    from app.db import session_scope
+    from app.models import Task
+
+    today = date.today()
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(id="today-plain", project_id="p1", title="今天没标签", due_date=today),
+                Task(
+                    id="overdue-plain",
+                    project_id="p1",
+                    title="逾期没标签",
+                    due_date=today - timedelta(days=3),
+                ),
+                Task(
+                    id="future-plain",
+                    project_id="p1",
+                    title="未来没标签",
+                    due_date=today + timedelta(days=3),
+                ),
+                Task(
+                    id="overdue-tagged",
+                    project_id="p1",
+                    title="逾期带标签",
+                    due_date=today - timedelta(days=1),
+                    tags=["sched"],
+                ),
+                Task(
+                    id="future-tagged",
+                    project_id="p1",
+                    title="未来带标签",
+                    due_date=today + timedelta(days=5),
+                    tags=["sched"],
+                ),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": "sched"})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["overdue-tagged", "future-tagged"]
+
+
+def test_empty_tag_lists_everything(client) -> None:
+    """标签留空 = 不过滤，清单里的未完成任务全列出来。"""
+    from app.db import session_scope
+    from app.models import Task
+
+    today = date.today()
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(
+                    id="overdue",
+                    project_id="p1",
+                    title="逾期",
+                    due_date=today - timedelta(days=2),
+                ),
+                Task(id="today", project_id="p1", title="今天", due_date=today),
+                Task(
+                    id="future-plain",
+                    project_id="p1",
+                    title="未来没标签",
+                    due_date=today + timedelta(days=2),
+                ),
+                Task(id="no-due", project_id="p1", title="没日期", tags=["other"]),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": ""})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["overdue", "today", "future-plain", "no-due"]
+
+
+def test_tasks_only_from_configured_list(client) -> None:
     from app.db import session_scope
     from app.models import Task
 
     with session_scope() as session:
-        session.add(
-            Task(
-                id="t1",
-                project_id="p1",
-                title="完成研究报告",
-                priority=3,
-                tags=["sched"],
-                estimate_minutes=None,
-            )
+        session.add_all(
+            [
+                Task(id="mine", project_id="wanted", title="本清单任务", tags=["sched"]),
+                Task(id="other", project_id="other", title="别的清单任务", tags=["sched"]),
+            ]
         )
+        session.commit()
 
-    resp = client.get("/api/tasks?scope=unestimated")
-    assert len(resp.json()) == 1
-    assert resp.json()[0]["remaining_hours"] is None
+    client.patch("/api/settings", json={"list_id": "wanted", "filter_tag": "sched"})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["mine"]
 
-    resp = client.post(
-        "/api/tasks/estimates/bulk",
-        json={"items": [{"task_id": "t1", "estimate_hours": 10}]},
-    )
-    assert resp.json()["updated"] == 1
 
-    row = client.get("/api/tasks?scope=pool").json()[0]
-    assert row["estimate_hours"] == 10.0
-    assert row["remaining_hours"] == 10.0
+def test_tasks_filtered_by_tag(client) -> None:
+    from app.db import session_scope
+    from app.models import Task
+
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(id="tagged", project_id="p1", title="带标签", tags=["Sched"]),
+                Task(id="plain", project_id="p1", title="不带标签", tags=[]),
+                Task(id="other-tag", project_id="p1", title="别的标签", tags=["other"]),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": "sched"})
+    rows = client.get("/api/tasks").json()
+    assert [row["id"] for row in rows] == ["tagged"]
+
+
+def test_sync_requires_list_id(client) -> None:
+    resp = client.post("/api/sync")
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "not_configured"

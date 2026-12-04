@@ -44,26 +44,11 @@ class MappedTask:
     due_date: date | None = None
     is_all_day: bool = True
     tags: list[str] = field(default_factory=list)
-    items_total: int = 0
-    items_done: int = 0
-    progress: int | None = None
     completed_at: datetime | None = None
     raw: dict = field(default_factory=dict)
 
 
 def map_task(raw: dict) -> MappedTask:
-    items = raw.get("items") or []
-    items_done = sum(1 for item in items if int(item.get("status") or 0) == 1)
-    progress = raw.get("progress")
-    if progress is not None:
-        try:
-            progress = int(progress)
-        except (TypeError, ValueError):
-            progress = None
-    if progress is None and items:
-        # 官方 API 未列 progress 时，用检查事项比例还原（与客户端显示一致）
-        progress = round(items_done / len(items) * 100)
-
     return MappedTask(
         id=raw.get("id", ""),
         project_id=raw.get("projectId", ""),
@@ -74,9 +59,6 @@ def map_task(raw: dict) -> MappedTask:
         due_date=to_local_date(raw.get("dueDate")),
         is_all_day=bool(raw.get("isAllDay", True)),
         tags=list(raw.get("tags") or []),
-        items_total=len(items),
-        items_done=items_done,
-        progress=progress,
         completed_at=parse_dida_datetime(raw.get("completedTime")),
         raw=raw,
     )
@@ -85,3 +67,12 @@ def map_task(raw: dict) -> MappedTask:
 def matches_tags(tags: list[str], wanted: list[str]) -> bool:
     lowered = {t.lower() for t in wanted if t}
     return any(tag.lower() in lowered for tag in tags)
+
+
+def in_scope(tags: list[str], *, tag: str) -> bool:
+    """同步与展示共用的一条规则：只看标签，不看日期。
+
+    - 标签留空：不过滤，范围内的任务全要；
+    - 标签非空：只留带这个标签的（到期日过去、未来、没有都一样对待）。
+    """
+    return not tag or matches_tags(tags, [tag])

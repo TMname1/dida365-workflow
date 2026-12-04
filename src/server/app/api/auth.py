@@ -31,12 +31,24 @@ def authorize_url(state: str = Query(default="dida")) -> dict:
 
 @router.get("/callback")
 def callback(code: str, state: str = "dida") -> RedirectResponse:
+    target = _frontend_url("auth=ok")
     try:
         token = exchange_code(code)
         token_store.save(token)
     except AppError as exc:
-        return RedirectResponse(url=f"/?auth=error&code={exc.code}", status_code=302)
-    return RedirectResponse(url="/?auth=ok", status_code=302)
+        return RedirectResponse(url=_frontend_url(f"auth=error&code={exc.code}"), status_code=302)
+    return RedirectResponse(url=target, status_code=302)
+
+
+def _frontend_url(query: str) -> str:
+    """授权完成后回跳前端。
+
+    不能直接用相对路径 "/"：浏览器会留在后端端口（8000），
+    而后端托管的是 dist/，开发期那份往往过期，看起来就像"刚改的 UI 又回退了"。
+    开发期显式跳到 vite（5173）；单端口模式把 FRONTEND_ORIGIN 留空即可回到自身。
+    """
+    origin = get_settings().frontend_origin.strip().rstrip("/")
+    return f"{origin}/?{query}" if origin else f"/?{query}"
 
 
 @router.post("/refresh")

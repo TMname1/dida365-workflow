@@ -1,5 +1,15 @@
 const BASE = '/api'
 
+/**
+ * 会话过期时由 main.ts 注册：清空登录态并跳登录页。
+ * 用回调而不是直接 import router，避免 http → router → views → api → http 的循环依赖。
+ */
+let unauthorizedHandler: (() => void) | null = null
+
+export function setUnauthorizedHandler(fn: () => void): void {
+  unauthorizedHandler = fn
+}
+
 export class ApiError extends Error {
   code: string
   status: number
@@ -20,6 +30,8 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
+    // 登录态是 HttpOnly Cookie，同源请求必须显式带上
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...init.headers },
     ...init,
   })
@@ -28,6 +40,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!resp.ok) {
     const error = payload?.error ?? {}
+    // 401 只在"会话中途失效"时出现：登录接口自己失败也返回 401，
+    // 但那时还没登录，跳登录页只会刷新表单，交给调用方处理。
+    if (resp.status === 401 && path !== '/login' && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
     throw new ApiError(
       error.message ?? `请求失败（${resp.status}）`,
       error.code ?? 'http_error',

@@ -1,0 +1,43 @@
+# 服务器端编排：只跑一个容器，cloudflared 复用宿主机上已有的 systemd 服务
+#
+# 本目录需要两个文件（都由 scripts/deploy-server.ts 从本地推上来，别在服务器上手改）：
+#   .env       —— 给 docker compose 做插值，只有 APP_IMAGE（回滚就是改这一行）
+#   .env.prod  —— 给容器里的应用用，经 env_file 整体注入
+#
+# 目录约定：compose 文件放在 /opt/dida365，data 就落在 /opt/dida365/data。
+name: dida365
+
+services:
+  app:
+    image: ${APP_IMAGE:?请在 .env 中设置 APP_IMAGE（形如 <ACR域名>/<命名空间>/dida365-app:v1-<hash>）}
+    restart: unless-stopped
+    env_file: .env.prod
+
+    # 只绑本机回环，供宿主机 cloudflared 回源；公网不直接可达
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    volumes:
+      - ./data:/app/data # app.db + token.json（+ WAL 的 -wal/-shm）都在这里
+
+    # 生产机 2核2G，与服务器上已有的服务（常驻约 1.5G）共存。
+    # 这个服务实测 RSS ≈ 120–180M，384m 留了余量又不会把别人的内存抢光。
+    # 如果 docker stats 看到长期贴顶，先 `free -h` 核算，别盲目调大。
+    mem_limit: 384m
+
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+    # 镜像里没有 curl，用 python 标准库探测。
+    # /api/health 在 main.py 的 PUBLIC_PATHS 里，不需要登录（否则这里永远 401 → 容器永远 unhealthy）。
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u,sys; sys.exit(0 if u.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status == 200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

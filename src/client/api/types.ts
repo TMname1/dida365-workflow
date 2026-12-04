@@ -9,6 +9,8 @@ export interface TaskRow {
   is_all_day: boolean
   /** 「还剩 N 天起才显示」；null = 不折叠，一直显示 */
   reveal_days: number | null
+  /** 无日期任务的手动顺序（越小越靠前）；null = 还没拖过 */
+  sort_order: number | null
 }
 
 /** 聚焦任务时按需读取的详细描述；content 为 null = 滴答里没写描述 */

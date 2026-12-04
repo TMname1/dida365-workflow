@@ -42,6 +42,10 @@ export const api = {
       { reveal_days: revealDays },
     ),
 
+  /** 拖完无日期任务后提交它们的先后次序（从前往后的完整 id 列表） */
+  setUndatedOrder: (ids: string[]) =>
+    http.put<{ ids: string[] }>('/tasks/order', { ids }),
+
   settings: () => http.get<AppSettings>('/settings'),
   patchSettings: (patch: Partial<AppSettings>) => http.patch<AppSettings>('/settings', patch),
 

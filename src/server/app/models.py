@@ -2,7 +2,7 @@
 
 约定：
 - 时间字段一律使用 **本地日期(local_date)** 语义，时区折算在 dida 层完成。
-- 业务表四张：镜像滴答任务、任务级显示阈值、同步日志、专注记录迁移台账。
+- 业务表六张：KV 配置、镜像滴答任务、任务级显示阈值、无日期任务顺序、同步日志、专注记录迁移台账。
 
 注意：`DateTime` 列一律存 **naive 本地时间**。SQLite 存 tz-aware 值后回读解析会失败。
 """
@@ -34,9 +34,9 @@ class Setting(Base):
 class Task(Base):
     """滴答任务镜像（只读）。
 
-    注意：`estimate_minutes` / `spent_minutes` 等列是旧版本留下的，
-    为了兼容已经存在的 SQLite 文件（列是 NOT NULL 且没有默认值）而保留，
-    当前代码不再读写它们。
+    只保留真正在用的字段：同步写入、读侧展示、以及详情接口的降级兜底。
+    旧版本遗留的排期/估时/进度列已随 `scripts/cleanup_legacy.py` 从库中删除，
+    这里也不再声明——再声明回去就等于把垃圾请回来。
     """
 
     __tablename__ = "task"
@@ -51,17 +51,6 @@ class Task(Base):
     due_date: Mapped[date | None] = mapped_column(Date, index=True)
     is_all_day: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     tags: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
-
-    # —— 旧版本遗留列，仅为兼容老库保留 ——
-    items_total: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    items_done: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    progress: Mapped[int | None] = mapped_column(Integer)
-    estimate_minutes: Mapped[int | None] = mapped_column(Integer)
-    spent_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    remaining_minutes: Mapped[int | None] = mapped_column(Integer)
-    remaining_source: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
-    in_schedule: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    excluded_reason: Mapped[str | None] = mapped_column(String(32))
 
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
@@ -81,6 +70,25 @@ class TaskPref(Base):
 
     task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     reveal_days: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class TaskOrder(Base):
+    """无到期日任务的手动顺序（拖动排序的结果）。
+
+    有到期日的任务永远按到期时间排，谈不上"顺序"；无日期任务没有天然先后，
+    用户拖出来的次序就存在这张表里。`position` 越小越靠前。
+
+    和 `TaskPref` 一样单独一张表：`task` 是滴答镜像，同步会重写、任务消失会被
+    标删；顺序按 task id 记在这里，任务回来时顺序还在。
+    """
+
+    __tablename__ = "task_order"
+
+    task_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now(), onupdate=func.now()
     )

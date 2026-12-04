@@ -1,0 +1,15 @@
+# pnpm 11+ 默认 strictDepBuilds=true：任何带 install/postinstall/prepare 脚本
+# 却没在 allowBuilds 里明确表态（true / false）的依赖，都会让 install 直接失败，
+# 报 ERR_PNPM_IGNORED_BUILDS（pnpm 10 时代只是 warning）。
+#
+# 注意：只能用 allowBuilds（map 语法）；旧的 onlyBuiltDependencies、
+# 以及 package.json 里的 pnpm 字段，在 pnpm 11+ 都不再授予构建权限。
+# 写成 false 也算「已审批」，不会报错；漏写才会报错。
+allowBuilds:
+  # vite/vitest 链路需要；postinstall 只是拉对应平台的二进制，不需要编译器
+  esbuild: true
+  # ssh2 的可选原生依赖。node:24-alpine 里没有 python/make/g++，允许了必然编译失败；
+  # 不给它 cpu 特性只影响性能，不影响功能
+  cpu-features: false
+  # 只被本地 scripts/deploy-server.ts 使用，镜像里跑不到它的安装脚本
+  ssh2: false

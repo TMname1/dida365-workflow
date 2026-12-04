@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { api } from '@/api'
 import { ApiError, todayIso } from '@/api/http'
 import type { TaskRow } from '@/api/types'
+import { moveId } from '@/lib/order'
 
 const STORAGE_PREFIX = 'dida365:done:'
 const FOCUS_PREFIX = 'dida365:focus:'
@@ -97,14 +98,12 @@ function writeFocus(day: string, id: string | null): void {
   }
 }
 
-/** 到期时间升序；没有到期日的排最后；同一天按优先级降序。 */
-export function compareByDue(a: TaskRow, b: TaskRow): number {
-  if (a.due === b.due) return b.priority - a.priority
-  if (a.due === null) return 1
-  if (b.due === null) return -1
-  return a.due < b.due ? -1 : 1
-}
-
+/**
+ * 任务列表的顺序只有一个真相：后端。
+ *
+ * 有到期日的按到期时间、优先级排；无日期的排在最后，按用户拖出来的 `sort_order` 排。
+ * 前端不再二次排序，免得两套排序规则慢慢走偏（本地拖动也只重排无日期那一段）。
+ */
 export const useTodayStore = defineStore('today', () => {
   const tasks = ref<TaskRow[]>([])
   const listId = ref('')
@@ -119,6 +118,11 @@ export const useTodayStore = defineStore('today', () => {
   const focusedId = ref<string | null>(readFocus(day))
   /** 聚焦时按需拉来的描述，键是 task id；只在本次会话里缓存，重新同步后清空 */
   const details = ref<Record<string, TaskDetailState>>({})
+
+  /** 正在拖的任务 id；null = 没在拖 */
+  const draggingId = ref<string | null>(null)
+  /** 松手会插到哪条任务的前面/后面；null = 不在有效落点上 */
+  const dropTarget = ref<{ id: string; after: boolean } | null>(null)
 
   const doneCount = computed(() => tasks.value.filter((task) => doneIds.value.has(task.id)).length)
 
@@ -194,14 +198,105 @@ export const useTodayStore = defineStore('today', () => {
     if (task) task.reveal_days = saved.reveal_days
   }
 
+  // —— 无日期任务的拖动排序 ——
+
+  /**
+   * 待提交的顺序。连续拖动时不逐个发请求，只保留最后一帧：
+   * 串行发送能保证"最后拖的那次最后落库"，不会出现旧顺序盖掉新顺序。
+   */
+  let pendingOrder: string[] | null = null
+  let savingOrder = false
+
+  function queueOrder(ids: string[]): void {
+    pendingOrder = ids
+    void flushOrder()
+  }
+
+  async function flushOrder(): Promise<void> {
+    if (savingOrder) return
+    savingOrder = true
+    try {
+      while (pendingOrder !== null) {
+        const ids = pendingOrder
+        pendingOrder = null
+        try {
+          await api.setUndatedOrder(ids)
+        } catch (err) {
+          // 不回滚：回滚会让连续拖动跳来跳去，而且下一次同步反正以后端为准
+          error.value =
+            err instanceof ApiError ? err.message : '顺序没保存成功，刷新后会恢复成保存前的次序'
+        }
+      }
+    } finally {
+      savingOrder = false
+    }
+  }
+
+  /**
+   * 把一条无日期任务挪到另一条的前/后，本地先动，再异步落库。
+   * 只重排"无日期"这一段，有日期的任务一律不动（它们由到期时间定位）。
+   */
+  function moveUndated(fromId: string, toId: string, after: boolean): void {
+    const undated = tasks.value.filter((task) => task.due === null)
+    const ids = undated.map((task) => task.id)
+    const nextIds = moveId(ids, fromId, toId, after)
+    if (nextIds === ids) return
+
+    const byId = new Map(tasks.value.map((task) => [task.id, task] as const))
+    const dated = tasks.value.filter((task) => task.due !== null)
+    const reordered = nextIds
+      .map((id) => byId.get(id))
+      .filter((task): task is TaskRow => task !== undefined)
+
+    // 顺序数组才是真相，sort_order 只是顺手对齐，方便下次同步后核对
+    reordered.forEach((task, index) => {
+      task.sort_order = index
+    })
+    tasks.value = [...dated, ...reordered]
+    queueOrder(nextIds)
+  }
+
+  /** 开始拖某条任务（只有无日期的行会走到这里） */
+  function beginDrag(id: string): void {
+    draggingId.value = id
+    dropTarget.value = null
+  }
+
+  /** 拖动经过某条任务：同一条同一侧不重复赋值，免得每帧都触发重渲染 */
+  function hoverTarget(id: string, after: boolean): void {
+    if (draggingId.value === null || id === draggingId.value) {
+      if (dropTarget.value !== null) dropTarget.value = null
+      return
+    }
+    const current = dropTarget.value
+    if (current && current.id === id && current.after === after) return
+    dropTarget.value = { id, after }
+  }
+
+  function cancelDrag(): void {
+    draggingId.value = null
+    dropTarget.value = null
+  }
+
+  /** 松手：把正在拖的那条插到目标的前/后 */
+  function dropOn(id: string, after: boolean): void {
+    const fromId = draggingId.value
+    cancelDrag()
+    if (fromId === null || fromId === id) return
+    moveUndated(fromId, id, after)
+  }
+
   async function load(): Promise<void> {
     loading.value = true
     error.value = null
     try {
       const [rows, settings] = await Promise.all([api.tasks(), api.settings()])
-      tasks.value = [...rows].sort(compareByDue)
+      // 顺序交给后端（到期时间 + 无日期的手动次序），这里不再二次排序
+      tasks.value = rows
       // 正文可能已经改过，旧缓存一律作废，等下次聚焦再读
       details.value = {}
+      // 列表换了，拖动中的目标行可能已经不存在
+      cancelDrag()
       listId.value = settings.list_id
       filterTag.value = settings.filter_tag
       // 聚焦的任务可能已经完成/删掉了，留着会让整页都变暗
@@ -251,6 +346,8 @@ export const useTodayStore = defineStore('today', () => {
     day,
     category,
     focusedId,
+    draggingId,
+    dropTarget,
     isDone,
     isFocused,
     isDimmed,
@@ -261,6 +358,10 @@ export const useTodayStore = defineStore('today', () => {
     loadDetail,
     setCategory,
     setRevealDays,
+    beginDrag,
+    hoverTarget,
+    cancelDrag,
+    dropOn,
     load,
     refresh,
   }

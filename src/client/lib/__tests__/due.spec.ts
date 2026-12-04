@@ -49,6 +49,7 @@ describe('splitTasks', () => {
       tags: [],
       is_all_day: false,
       reveal_days,
+      sort_order: null,
     }
   }
 

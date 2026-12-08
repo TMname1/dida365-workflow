@@ -1,4 +1,20 @@
-const BASE = '/api'
+/**
+ * API 基地址。
+ *
+ * 生产环境是**跨源**调用：前端静态产物在 Cloudflare Pages，后端跑在阿里云 ECS
+ * 并经 Cloudflare Tunnel 暴露在另一个子域（见 README.deploy.md）。
+ * 构建时由 .env.production 的 VITE_API_BASE 注入绝对地址。
+ *
+ * 本地开发不设这个变量，回退相对路径 /api，交给 vite.config.ts 的 proxy 转到 8000。
+ */
+function resolveBase(): string {
+  const raw = (import.meta.env.VITE_API_BASE ?? '').trim().replace(/\/+$/, '')
+  if (!raw) return '/api'
+  // 允许只写 origin（https://todo-api.example.com），自动补 /api
+  return raw.endsWith('/api') ? raw : `${raw}/api`
+}
+
+const BASE = resolveBase()
 
 /**
  * 会话过期时由 main.ts 注册：清空登录态并跳登录页。
@@ -30,8 +46,9 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const resp = await fetch(`${BASE}${path}`, {
-    // 登录态是 HttpOnly Cookie，同源请求必须显式带上
-    credentials: 'same-origin',
+    // 登录态是 HttpOnly Cookie。跨源部署（Pages ↔ Tunnel）必须用 'include'：
+    // 'same-origin' 在跨源请求下根本不会带 Cookie，表现就是"密码正确但一直回登录页"。
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...init.headers },
     ...init,
   })

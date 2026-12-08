@@ -45,6 +45,25 @@ def test_login_sets_httponly_cookie(anon_client):
     assert anon_client.get("/api/health").status_code == 200
 
 
+def test_secure_cookie_uses_samesite_none(anon_client, monkeypatch):
+    """跨源部署（CF Pages ↔ Cloudflare Tunnel）必须 SameSite=None，它依赖 Secure 同时出现。"""
+    monkeypatch.setenv("AUTH_COOKIE_SECURE", "1")
+
+    from app.config import reload_settings
+
+    reload_settings()
+    try:
+        resp = anon_client.post("/api/login", json=GOOD)
+        assert resp.status_code == 200
+
+        cookie = resp.headers["set-cookie"].lower()
+        assert "samesite=none" in cookie
+        assert "secure" in cookie
+    finally:
+        monkeypatch.undo()
+        reload_settings()
+
+
 def test_logout_revokes_session(client):
     assert client.get("/api/tasks").status_code == 200
     assert client.post("/api/logout").status_code == 200

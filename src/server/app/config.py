@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     # 走 HTTPS 反代（如 nginx / Caddy）时设为 true，Cookie 才会带 Secure
     auth_cookie_secure: bool = False
 
+    # —— 跨源（前后端分离）——
+    # 前端来源白名单，逗号分隔。留空 = 只有下面代码里写死的本地 vite（5173）。
+    # 生产必须配，否则浏览器会拦掉登录请求（表现是"密码对但一直回登录页"）。
+    cors_origins: str = ""
+    # CF Pages 的预览域名每次部署带随机 hash，列不全，用正则兜住。留空 = 不启用。
+    cors_origin_regex: str = ""
+
     # token 落盘位置（refresh_token 可能轮换，故不写回 .env）
     token_file: str = "data/token.json"
 

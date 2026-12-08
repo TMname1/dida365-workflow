@@ -6,20 +6,31 @@
 
 ## 0. 结论与架构
 
+**前后端分离，两个独立发布单元**：前端静态产物走 Cloudflare Pages，后端镜像跑在阿里云 ECS，两者不同源。
+
 ```
-浏览器 ──https──> Cloudflare Edge (todo.example.com)
+浏览器 ──https──> todo.example.com          Cloudflare Pages（SPA 静态产物）
+       └─ XHR ─> todo-api.example.com      跨源：CORS 白名单 + SameSite=None Cookie
                         │  Cloudflare Tunnel（服务器主动出站长连接，无需入站端口）
                         ▼
               宿主机 cloudflared（systemd，已存在）
                         │
                         ├── http://127.0.0.1:3001  → 服务器上已有的其它服务（原样不动）
-                        └── http://127.0.0.1:8000  → dida365 app（本次新增）
+                        └── http://127.0.0.1:8000  → dida365 app（只有后端，镜像里没有 dist）
                                                       │ uvicorn --workers 1
-                                                      ├─ 托管 /app/dist（前端，同源）
                                                       └─ SQLite /app/data/app.db
 ```
 
-**镜像在本地构建、走阿里云 ACR 分发，服务器只 `docker pull` 运行成品**——新建一个独立仓库 `dida365-app`（命名空间共用 `tmname1`）。
+| 发布单元 | 命令 | 产物去哪 | 是否重启容器 |
+| --- | --- | --- | --- |
+| 前端 | `pnpm deploy:client` | Cloudflare Pages 项目 `todo` | 否（**不重启、不掉登录**） |
+| 后端 | `pnpm deploy:serve` | 阿里云 ACR → ECS `docker compose pull` | 是（内存会话丢失，需重新登录） |
+
+跨源打通靠三件事，缺一个都表现为"密码对但一直回登录页"：
+1. 前端 `credentials: 'include'`（`src/client/api/http.ts`）
+2. 后端 CORS 放行前端来源 + `allow_credentials=True`。**白名单来自 `.env.prod` 的 `CORS_ORIGINS`**，
+   代码里只写死本地 vite（仓库是公开的，不放真实域名）
+3. 后端 Cookie `SameSite=None; Secure`（`src/server/app/api/login.py`，`AUTH_COOKIE_SECURE=1` 时自动生效）
 
 ### 为什么是这个形态
 
@@ -27,7 +38,9 @@
 | --- | --- | --- |
 | 生产机只有 2核2G，且已被其它服务占用 | 已有服务常驻约 1.5G + cloudflared ~30M | **服务器上不能跑 `vite build`**（`node` 构建峰值 1G+ 必 OOM），所以镜像必须本地构建 |
 | 单进程单 worker | `src/server/app/services/scheduler.py` 的 00:00:30 asyncio 循环，无分布式锁 | 禁止 `--workers N`、禁止多副本 |
-| 前端必须同源 | `src/client/api/http.ts` 写死 `fetch('/api')`，无 `VITE_*` 变量 | 一个容器即全部，不拆 CF Pages |
+| 前端跨源调用后端 | 前端在 CF Pages、后端在 ECS，域名不同 | 用 `VITE_API_BASE` 注入绝对地址，跨源必须 `credentials: 'include'` |
+| 跨源登录 | 登录态是 HttpOnly Cookie | Cookie 必须 `SameSite=None`，而它依赖 `Secure` → `AUTH_COOKIE_SECURE=1` 不可省 |
+| 改前端要快 | 改一行文案不该等镜像构建 | 前端独立 `deploy:client`，十几秒，不重启后端、不掉登录 |
 | 未备案域名 | 阿里云 ICP 要求 | 只能走 Tunnel，不能绑 80/443 |
 | 应用自带单用户登录 | `AUTH_USERNAME` / `AUTH_PASSWORD` + HttpOnly Cookie + 失败限流 | 不需要再加 Cloudflare Access（旧版本那层已去掉） |
 | 数据在本地文件 | `data/app.db` + `data/token.json` | 必须 bind mount 到 `/app/data` |
@@ -47,9 +60,14 @@
 
 | 占位符 | 说明 |
 | --- | --- |
-| `todo.example.com` | 给这个服务的子域名 |
+| `todo.example.com` | 前端域名（Cloudflare Pages 自定义域） |
+| `todo-api.example.com` | 后端域名（Cloudflare Tunnel 回源 `localhost:8000`） |
 | `crpi-xxxxxxxxxxxx.cn-<region>.personal.cr.aliyuncs.com` | 你的 ACR 个人实例域名（控制台「实例列表 → 基本信息」） |
 | `<server-ip>` / `<user>` | 服务器地址与 SSH 用户 |
+
+> 真实域名见 `.env.production.example`、`deploy/.env.prod.example`，以及 `deploy/.env.prod` 的 `CORS_ORIGINS`，
+> 换域名要同时改这三处（清单见 `temp/前后端分离-手动操作清单.md`）。
+> 除 `.example` 模板外，这些 env 文件都在本地、不入库；代码里没有任何真实域名。
 
 ---
 
@@ -59,7 +77,7 @@
 
 阿里云控制台 → 容器镜像服务 → 个人实例 → 镜像仓库 → **创建镜像仓库**：
 
-- 命名空间：沿用 `tmname1`
+- 命名空间：沿用 `<命名空间>`
 - 仓库名：`dida365-app`
 - 类型：**私有**
 - 地域：与 ECS 相同
@@ -67,7 +85,7 @@
 > 不需要新建命名空间；已有的访问凭证密码（`ACR_PASSWORD`）和账号全名继续用。
 > 个人版实例域名形如 `crpi-xxxxxxxxxxxx.cn-<region>.personal.cr.aliyuncs.com`，每个实例一个，**不是** `registry.cn-hangzhou.aliyuncs.com`。
 
-### 1.2 Cloudflare Tunnel 加一条 hostname
+### 1.2 Cloudflare Tunnel 加一条 hostname（只给后端）
 
 现有 cloudflared 是面板模式装的（`cloudflared service install eyJ...`），所以改配置**零停机、不用重启 cloudflared**：
 
@@ -76,23 +94,35 @@
 
    | 字段 | 值 |
    | --- | --- |
-   | Subdomain | `todo` |
+   | Subdomain | `todo-api` |
    | Domain | `example.com` |
    | Type | `HTTP` |
    | URL | `localhost:8000` |
 
 3. 保存。CF 自动建 DNS CNAME 并签证书。
 
+> **前端不走 Tunnel**：`todo.example.com` 交给 Cloudflare Pages（第 1.4 节），所以这里只加 `todo-api`。
+> 这条 hostname 建好之前，前端无论怎么配都连不上后端。
+
 > 若你的 cloudflared 是本地 `config.yml` 模式（`systemctl cat cloudflared` 里能看到 `--config`），则要在 `/etc/cloudflared/config.yml` 的兜底 `http_status:404` **之前**加一条：
 >
 > ```yaml
->   - hostname: todo.example.com
+>   - hostname: todo-api.example.com
 >     service: http://localhost:8000
 > ```
 >
 > 然后 `sudo cloudflared tunnel ingress validate && sudo systemctl restart cloudflared`（其它服务会断几秒）。
 
-### 1.3 安全组 / 端口
+### 1.3 Cloudflare Pages 建项目（一次性）
+
+1. Workers & Pages → **Create** → **Pages** → **Upload assets**（本项目不用 Git 集成，直接在本地 `wrangler` 上传）。
+2. 项目名填 **`todo`**（`package.json` 的 `deploy:client` 里写死了这个名字，改项目名要同步改脚本）。
+3. 也可以直接用命令行创建（推荐，避免面板交互）：`pnpm exec wrangler pages project create todo --production-branch main`。`wrangler pages deploy` 遇到不存在的项目会走交互式询问，脚本化时容易卡住。
+4. 本地首次使用 `wrangler` 需要授权一次：`pnpm exec wrangler login`。
+
+自定义域名 `todo.example.com` **先不要绑**，等前端在 `<项目>.pages.dev` 上验证通过再绑（第 3.3 节）。
+
+### 1.4 安全组 / 端口
 
 **不用改。** 入方向仍然只留 SSH；`8000` 只在宿主机回环上，公网不可达。只需确认端口没被别的服务占：
 
@@ -123,7 +153,7 @@ cp scripts/.env.deploy.example scripts/.env.deploy
 | 变量 | 说明 |
 | --- | --- |
 | `ACR_REGISTRY` | ACR 个人实例域名，`crpi-` 开头 |
-| `ACR_NAMESPACE` | `tmname1` |
+| `ACR_NAMESPACE` | `<命名空间>` |
 | `ACR_USERNAME` | 阿里云**账号全名**（不是 AccessKey） |
 | `ACR_PASSWORD` | ACR **访问凭证密码**（单独设的那个） |
 | `IMAGE_NAME` | `dida365-app`（默认值，别乱改） |
@@ -152,8 +182,10 @@ cp deploy/.env.prod.example deploy/.env.prod
 | `AUTH_PASSWORD` | 你的密码 | 同上；建议长密码 |
 | `AUTH_COOKIE_SECURE` | `1` | 走 https 必须为 1，否则 Cookie 不带 Secure |
 | `DIDA_CLIENT_ID` / `DIDA_CLIENT_SECRET` | 滴答开放平台凭证 | 与本地一致即可 |
-| `DIDA_REDIRECT_URI` | `https://todo.example.com/api/auth/callback` | 必须与滴答后台登记值**逐字符一致** |
-| `FRONTEND_ORIGIN` | **留空** | 非空会把授权完的浏览器带去 5173 |
+| `DIDA_REDIRECT_URI` | `https://todo-api.example.com/api/auth/callback` | 必须是**后端域名**，且与滴答后台登记值**逐字符一致** |
+| `FRONTEND_ORIGIN` | `https://todo.example.com` | **必须填前端域名**；留空会把授权完的浏览器留在 API 域名上 404 |
+| `CORS_ORIGINS` | `https://todo.example.com` | **跨源必需**。白名单从环境变量读，代码里只放行本地 vite；漏配 = 登录和所有接口被浏览器拦掉 |
+| `CORS_ORIGIN_REGEX` | `https://([\w-]+\.)*todo[\w-]*\.pages\.dev` | 放行 CF Pages 预览域名（带随机 hash）；上线稳定后可留空。**别写死 `todo\.pages\.dev`**——pages.dev 子域全局唯一，被占时 CF 会自动加后缀（项目 `todo` 实际域名可能是 `todo-a0g.pages.dev`），写死会导致预检 400 |
 | `DIDA_WEB_TOKEN` | 网页版 Cookie 的 `t=` 值 | 只有「专注记录迁移」用，会过期 |
 | `APP_DB_PATH` | `/app/data/app.db` | 对应 `./data` 挂载 |
 | `TOKEN_FILE` | `/app/data/token.json` | 同上 |
@@ -162,19 +194,34 @@ cp deploy/.env.prod.example deploy/.env.prod
 
 > 这两个文件被 `.gitignore` 忽略（`.env*` 只放行 `*.example`）。**它们是唯一真相**：脚本每次部署都会整份覆盖服务器上的同名文件，所以不要在服务器上 `vi` 改配置，改了下次部署也会被冲掉。
 
-### 2.4 先在本机确认代码可构建
+### 2.4 先在本机确认两条链路都能构建
 
 ```bash
 pnpm install
-pnpm build          # 含 vue-tsc 类型检查；镜像里用 build-only 跳过它
+cp .env.production.example .env.production   # 首次；之后按需改里面的 API 地址
+pnpm build                     # 含 vue-tsc 类型检查
+pnpm build-only && node scripts/prepare-pages.mjs   # 前端产物 + 404.html 兜底
 docker build --platform linux/amd64 -t dida365-app:local .
 ```
+
+`.env.production` **不入库**（和 `deploy/.env.prod` 一样走"只放行 `*.example`"的规则），每台机器自己复制。
+
+`prepare-pages.mjs` 会自检两件事，任一不满足直接退出：
+
+1. `.env.production` 存在且 `VITE_API_BASE` 是绝对地址；
+2. 构建产物里真的带上了那个域名。
+
+这条自检是必要的：如果构建时没读到 `.env.production`，产物里的 API 基地址会回退成相对路径 `/api`，
+部署到 Pages 后所有请求都打到 `todo.<域名>/api`（Pages 上没有这个路由）——
+表现是**登录页能打开、但什么都点不动**，且 curl 查不出问题。
 
 构建失败先修好再往下走，别等推到服务器才发现。
 
 ---
 
 ## 3. 首次部署
+
+### 3.1 后端
 
 ```bash
 # 1) 服务器建目录（只需一次）
@@ -187,7 +234,7 @@ pnpm deploy:serve
 脚本做的事：
 
 1. `docker build --platform linux/amd64 -f Dockerfile -t dida365-app:local .`
-2. 打 tag `<ACR>/tmname1/dida365-app:v1-<git短哈希>`
+2. 打 tag `<ACR>/<命名空间>/dida365-app:v1-<git短哈希>`
 3. `docker login`（密码走 stdin，不进命令行历史）+ `docker push`
 4. SSH 到服务器：`mkdir -p /opt/dida365` → 上传 `docker-compose.yml`、`.env.prod`、`.env`（`APP_IMAGE` 已改写为新 tag）
 5. 服务器 `docker login` → `docker compose pull && docker compose up -d`
@@ -201,9 +248,9 @@ pnpm deploy:serve
 ACR=crpi-xxxxxxxxxxxx.cn-<region>.personal.cr.aliyuncs.com
 TAG=v1-$(git rev-parse --short HEAD)
 docker build --platform linux/amd64 -t dida365-app:local .
-docker tag dida365-app:local $ACR/tmname1/dida365-app:$TAG
+docker tag dida365-app:local $ACR/<命名空间>/dida365-app:$TAG
 echo "$ACR_PASSWORD" | docker login --username=<账号全名> --password-stdin $ACR
-docker push $ACR/tmname1/dida365-app:$TAG
+docker push $ACR/<命名空间>/dida365-app:$TAG
 
 # 上传配置（deploy/.env 里的 APP_IMAGE 先改成上面的 $TAG）
 scp deploy/docker-compose.yml deploy/.env deploy/.env.prod <user>@<server-ip>:/opt/dida365/
@@ -217,16 +264,65 @@ cd /opt/dida365 && docker compose pull && docker compose up -d && docker compose
 
 > 首次启动时 `data/` 必须是空的。**不要把本地的 `app.db` 拷上去**：空库时 `_should_catch_up()` 因为 `last is None` 不会补跑迁移；一旦库里有今天早于 00:30 的成功 `sync_log`，容器一起来就会立刻跑一轮专注记录迁移，直接改动你的滴答任务。
 
-### 验证
+### 3.2 前端
+
+后端 3.1 跑完、`curl https://todo-api.example.com/api/health` 通之后再做这一步。
 
 ```bash
-# 服务器上（不经 Cloudflare）
+# 首次需要授权一次（浏览器弹 CF 登录页）
+pnpm exec wrangler login
+
+# 确认 .env.production 存在（没有就 cp .env.production.example .env.production）
+pnpm deploy:client
+# = pnpm build-only && node scripts/prepare-pages.mjs
+#   && wrangler pages deploy dist --project-name todo
+```
+
+输出里会给出 `https://<hash>.todo.pages.dev` 预览地址和 `https://todo.pages.dev` 生产地址。
+**先在 `todo.pages.dev` 上验证**（前提：`.env.prod` 的 `CORS_ORIGIN_REGEX` 已配好并重建过容器）：
+
+- [ ] 打开后是登录页（不是白屏）
+- [ ] 输密码能进，刷新仍是登录态
+- [ ] 首页任务列表有数据
+- [ ] `/focus` 直接刷新不 404（`404.html` 兜底生效）
+
+> 此时**先别试滴答授权**：`FRONTEND_ORIGIN` 已指向 `todo.example.com`，而它还没绑到 Pages，
+> 授权完会 302 到一个还打不开的域名。等 3.3 绑完域名再验。
+
+### 3.3 把 `todo.example.com` 绑到 Pages（唯一会短暂停机的动作）
+
+`todo.example.com` 现在是一条指向 `<tunnel-id>.cfargotunnel.com` 的 CNAME（Proxied），
+Pages 自定义域**不能与它共存**，顺序不能反：
+
+```bash
+# 0) 保险：先加一条 todo-old.example.com → localhost:8000 的 Tunnel hostname
+#    它就是旧的"前后端一体"入口，留作回滚，验证完再删
+```
+
+1. Zero Trust → Tunnels → 现有 tunnel → 删掉 **`todo`** 那条 Public Hostname（DNS CNAME 一并消失）。
+   ⚠️ 此刻旧站点立刻不可用。
+2. CF → Workers & Pages → `todo` → **Custom domains** → Set up a custom domain → 填 `todo.example.com` → 激活。
+   通常 1–3 分钟。旧站最长也就断这么久。
+3. 用 `https://todo.example.com` 重新过一遍 3.2 的清单，**这次连滴答授权一起验**：
+   「设置」→ 去授权 → 同意 → 回调落在 `todo-api.example.com` → 302 回 `todo.example.com/?auth=ok` → 点「刷新」看到 `token_ready: true`。
+
+### 3.4 验证
+
+```bash
+# 后端直连（服务器上，不经 Cloudflare）
 curl -s localhost:8000/api/health
 # 期望：{"status":"ok","db":"ok","dida_configured":true,"token_ready":false,...}
 
-# 公网
-curl -sI https://todo.example.com | head -1     # 200
-curl -s https://todo.example.com/api/health
+# 后端公网
+curl -s https://todo-api.example.com/api/health
+
+# 跨源预检必须通（返回里要有 access-control-allow-origin: https://todo.example.com）
+curl -i -X OPTIONS https://todo-api.example.com/api/me \
+  -H "Origin: https://todo.example.com" \
+  -H "Access-Control-Request-Method: GET"
+
+# 前端
+curl -sI https://todo.example.com | head -1
 ```
 
 `/api/health` 字段：`status` 进程存活 / `db` SQLite 可读写 / `dida_configured` 是否配了 client_id+secret / `token_ready` 是否已有可用滴答 token / `version`。
@@ -239,13 +335,14 @@ curl -s https://todo.example.com/api/health
 
 ### 方案 A：改回调地址 + 标准授权（推荐，一劳永逸）
 
-1. 滴答开发者后台 → 应用 → 把 `redirect_uri` 改成 `https://todo.example.com/api/auth/callback`（**逐字符一致**，无尾斜杠）。
-2. 浏览器打开 `https://todo.example.com` → 用 `AUTH_USERNAME` 登录。
-3. 进「设置」→ 点「去授权」→ 在滴答页面同意。
-4. 被 302 带回站点，`/api/health` 的 `token_ready` 变 `true`。
+1. 滴答开发者后台 → 应用 → 把 `redirect_uri` 改成 `https://todo-api.example.com/api/auth/callback`（**必须是后端域名**，逐字符一致，无尾斜杠）。
+2. 浏览器打开 `https://todo.example.com` → 用 `AUTH_USERNAME` 登录（这一步会把 `dida_session` Cookie 写在 `todo-api.example.com` 上）。
+3. 进「设置」→ 点「去授权」→ 在新标签页里同意。
+4. 回调落在 `todo-api.example.com/api/auth/callback`（带 Cookie）→ 302 回 `https://todo.example.com/?auth=ok`，`/api/health` 的 `token_ready` 变 `true`。
 
-> 回调路径 `/api/auth/callback` **不在** `PUBLIC_PATHS` 里：它发生在已登录浏览器的跳转中，Cookie 会带上。所以必须先在网页上登录再点「去授权」。
+> 回调路径 `/api/auth/callback` **不在** `PUBLIC_PATHS` 里：它发生在已登录浏览器的跳转中，而 Cookie 挂在 API 域名上，所以能带上。因此必须先在前端登录再点「去授权」。
 > 授权成功后 `data/token.json` 生成，之后自动刷新（到期前 60 秒；遇 401 强制刷一次）。
+> ⚠️ 滴答后台只登记一个回调地址，改之前旧地址立刻失效——这一步和 3.3 的域名切换请一起做。
 
 ### 方案 B：直接搬本地的 `token.json`（最省事）
 
@@ -276,10 +373,14 @@ ssh -L 8000:127.0.0.1:8000 <user>@<server-ip>
 ## 5. 验收
 
 ```bash
-curl -s https://todo.example.com/api/health            # status ok / db ok
-curl -sI https://todo.example.com/focus | head -1      # 200（SPA 深链 fallback）
+curl -s https://todo-api.example.com/api/health        # status ok / db ok
+curl -sI https://todo.example.com/focus | head -1      # Pages 上返回 404（见下方说明）
 cd /opt/dida365 && docker compose ps                    # app Up (healthy)
 ```
+
+> `/focus` 返回 **404 是预期的**：Pages 上不存在该路径，由 `404.html` 兜底渲染出 SPA 外壳，
+> 状态码仍是 404。纯 SPA 无 SSR，不影响使用（同架构的另一个项目也是这样）。
+> 判断"深链是否可用"要看浏览器里页面能不能正常渲染，不要看 curl 状态码。
 
 手工过一遍：
 
@@ -295,20 +396,39 @@ cd /opt/dida365 && docker compose ps                    # app Up (healthy)
 
 ## 6. 日常更新与回滚
 
+**先判断改了什么**，只改前端就别动后端（动后端会重建容器 → 内存会话丢失 → 得重新登录）：
+
 ```bash
-# 更新（本地，提交后再跑，tag 用 git 短哈希，便于回滚）
+# 只改了前端（src/client/**、样式、文案）—— 十几秒，不重启容器、不掉登录
+pnpm deploy:client
+
+# 改后端（src/server/**、Dockerfile、deploy/.env.prod）
 git commit -am "feat: xxx"
 pnpm deploy:serve
+
+# 两边都改：先 deploy:serve 再 deploy:client（后端先就位，前端不会连到不存在的接口）
 ```
 
-回滚（云端 ACR 保留全部历史 tag，服务器本地只留当前那个，也能重新拉）：
+> `deploy:client` 即使前端没改也会产生一次新的 Pages deployment，占配额。**没改就别跑。**
+
+回滚后端（云端 ACR 保留全部历史 tag，服务器本地只留当前那个，也能重新拉）：
 
 ```bash
 ssh <user>@<server-ip>
 cd /opt/dida365
-sed -i 's#^APP_IMAGE=.*#APP_IMAGE=<ACR>/tmname1/dida365-app:v1-<旧hash>#' .env
+sed -i 's#^APP_IMAGE=.*#APP_IMAGE=<ACR>/<命名空间>/dida365-app:v1-<旧hash>#' .env
 docker compose pull && docker compose up -d
 ```
+
+回滚前端（Pages 保留每次 deployment）：
+
+```bash
+pnpm exec wrangler pages deployment list --project-name todo
+# 或在 CF 面板 → Workers & Pages → dida365 → Deployments → 对目标版本点 Rollback
+```
+
+> 如果回滚到**分离之前**的镜像（那个镜像里带 `dist/`、要求前后端同源），必须同时把
+> `todo.example.com` 指回 Tunnel 并删掉 Pages 自定义域，否则前端在 Pages 上、后端是旧逻辑，两侧对不上。
 
 **受影响的只有 `dida365` 这个 compose 项目**（`name: dida365`），其它 compose 项目的 `up/down/pull` 互不影响。
 
@@ -423,10 +543,12 @@ sudo rm -rf /opt/dida365
 | `pull` 很慢 | 跨地域 / 国内拉 ACR 慢 | 尽量让 ACR 实例与 ECS 同地域，可用 VPC 端点 |
 | 容器起来就退出 | `.env.prod` 缺必填项 / 语法错 | `docker compose logs app` 看 pydantic 校验报错 |
 | 容器一直 `unhealthy` | `/api/health` 被登录中间件拦成 401 | 确认镜像里 `main.py` 的 `PUBLIC_PATHS` 含 `/api/health`（本仓库已修） |
-| 页面白屏，`/assets/*.js` 404 | 前端构建产物缺失 | 镜像 stage 1 失败但被忽略？重新 `pnpm deploy:serve` 看 build 日志 |
+| 页面白屏、`/assets/*.js` 404 | 镜像里没有前端，域名却还指向 Tunnel | 把 `todo.example.com` 绑到 Pages，或补跑 `pnpm deploy:client` |
 | 登录报 503 `auth_not_configured` | `AUTH_USERNAME` / `AUTH_PASSWORD` 没填 | 填好后 `up -d`（不是 `restart`） |
-| 登录成功但刷新又回登录页 | `AUTH_COOKIE_SECURE=1` 但访问的是 http，或前端跨源 | 必须走 https 域名（Tunnel 提供） |
-| 授权后跳到打不开的地址 | `FRONTEND_ORIGIN` 没清空 | 置空后 `up -d` |
+| 登录成功但刷新又回登录页 | 跨源没带上 Cookie：`credentials` 不是 `include`、CORS 缺 `allow_credentials`、或 Cookie 不是 `SameSite=None; Secure` | DevTools 看 `dida_session` 的 Domain 应是 `todo-api.<域名>`、SameSite=None、Secure；三项对照第 0 节 |
+| 浏览器报 CORS 但 curl 有 ACAO 头 | Origin 不在白名单，或预检被登录中间件拦了 | `curl -X OPTIONS` 看有没有 `access-control-allow-origin`；确认 `.env.prod` 的 `CORS_ORIGINS` 含正式域名、`CORS_ORIGIN_REGEX` 覆盖 pages.dev，改完 `up -d` |
+| 前端全站请求 404（登录页能开） | 构建产物里没注入 `VITE_API_BASE`，请求打到 `todo.<域名>/api`（Pages 上不存在） | `grep -o 'https://todo-api[^"]*' dist/assets/*.js` 必须有输出；重新 `pnpm deploy:client` |
+| 授权后跳到打不开的地址 | `FRONTEND_ORIGIN` 留空或写错 | 必须是 `https://todo.example.com`，改完 `docker compose up -d` |
 | 点「去授权」跳到 `127.0.0.1:8000` | `DIDA_REDIRECT_URI` 还是默认值 | 改公网地址，同步改滴答后台 |
 | 滴答回调报 `redirect_uri` 不匹配 | 与后台登记值不一致（尾斜杠 / http vs https） | 逐字符对齐 |
 | 502 Bad Gateway | 容器没起，或 Tunnel 的 URL 写错 | `docker compose ps`；确认 service 是 `http://localhost:8000` |
@@ -448,9 +570,16 @@ sudo rm -rf /opt/dida365
 
 所以改成：**本地构建 → ACR 存成品 → 服务器只 pull**。代价是本地必须开着 Docker Desktop，收益是服务器上零构建、升级秒级、任意 tag 可回滚。
 
+前后端分离后这条更彻底：**前端连镜像都不打**，本地 `vite build` 出的 `dist/` 由 `wrangler` 直传 Cloudflare Pages，
+服务器上既没有 node、也没有前端源码和产物。
+
 本机架构若不是 x86（如 Apple Silicon），`--platform linux/amd64` 不能省，否则服务器 `exec format error`。
 
 ## 附录 B：本机试跑镜像（不碰服务器）
+
+镜像里**只有后端**，没有 `dist/`，所以 `http://127.0.0.1:8000` 打不开界面，只能验接口。
+要看界面就另开一个终端跑 `pnpm dev:client`，浏览器访问 `http://127.0.0.1:5173`
+（vite proxy 把 `/api` 转到 8000，此时同源，不涉及 CORS）。
 
 ```bash
 mkdir -p localdata
@@ -458,11 +587,17 @@ docker run --rm -p 127.0.0.1:8000:8000 \
   --env-file deploy/.env.prod \
   -e AUTH_COOKIE_SECURE=0 \
   -e DIDA_REDIRECT_URI=http://127.0.0.1:8000/api/auth/callback \
+  -e FRONTEND_ORIGIN= \
   -v "$(pwd)/localdata:/app/data" \
   dida365-app:local
+
+# 验证后端
+curl -s http://127.0.0.1:8000/api/health
 ```
 
-浏览器开 `http://127.0.0.1:8000` 登录。注意这里 `localdata/` 是干净库，不会带你的本地 `data/app.db`。
+> `AUTH_COOKIE_SECURE=0` 时 Cookie 会自动降级成 `SameSite=Lax`（见 `login.py`），
+> 否则 `SameSite=None` 缺 `Secure` 会被浏览器直接丢弃。
+> `FRONTEND_ORIGIN` 这里留空：同源模式下授权完回跳自身。`localdata/` 是干净库，不会带本地 `data/app.db`。
 
 ## 附录 C：和旧版指南的差异
 

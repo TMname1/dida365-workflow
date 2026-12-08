@@ -6,6 +6,7 @@ import { humanDate } from '@/api/http'
 import FoldedSection from '@/components/FoldedSection.vue'
 import TaskItem from '@/components/TaskItem.vue'
 import { dayDiff, splitTasks } from '@/lib/due'
+import { buildRows } from '@/lib/tree'
 import { useTodayStore } from '@/stores/today'
 import type { DueCategory } from '@/stores/today'
 
@@ -33,12 +34,21 @@ const filtered = computed(() => {
 
 const split = computed(() => splitTasks(filtered.value, store.day, store.isDone))
 
+/**
+ * 主列表按 parentId 建树后再摊平渲染。
+ * 分组只在「正常显示」这一堆里做：父子如果被拆到不同的堆（一个已勾选、一个没到时间），
+ * 就不硬凑层级，各自平铺——否则会出现子任务悬空、父任务找不到的怪样子。
+ */
+const visibleRows = computed(() => buildRows(split.value.visible, store.isCollapsed))
+
 /** 两个折叠栏各自独立展开，互不影响 */
 const pendingExpanded = ref(false)
 const doneExpanded = ref(false)
 
-/** 可见的无日期任务数：够两条才值得提示"可以拖动排序" */
-const draggableCount = computed(() => split.value.visible.filter((task) => task.due === null).length)
+/** 可见的**可拖**无日期任务数：子任务不参与拖动，别把它算进去 */
+const draggableCount = computed(
+  () => split.value.visible.filter((task) => task.due === null && task.parent_id === null).length,
+)
 
 /** 分类里的完成数：跟着筛选走，避免出现「已完成 3 / 1」 */
 const filteredDone = computed(() => filtered.value.filter((task) => store.isDone(task.id)).length)
@@ -171,12 +181,20 @@ onMounted(store.load)
           无日期的任务可以按住拖动排序，顺序会存在服务端
         </p>
 
-        <ul v-if="split.visible.length > 0" class="space-y-2">
-          <TaskItem v-for="task in split.visible" :key="task.id" :task="task" />
+        <ul v-if="visibleRows.length > 0" class="space-y-2">
+          <TaskItem
+            v-for="row in visibleRows"
+            :key="row.task.id"
+            :task="row.task"
+            :depth="row.depth"
+            :child-count="row.childCount"
+            :collapsed="row.collapsed"
+            @toggle-collapse="store.toggleCollapse(row.task.id)"
+          />
         </ul>
 
         <p
-          v-if="split.visible.length === 0"
+          v-if="visibleRows.length === 0"
           class="rounded-xl border border-dashed border-ink-700/60 px-4 py-5 text-center text-xs text-mist-400"
         >
           剩下的任务要么已勾选、要么还没到显示时间，展开下面的折叠栏看看。

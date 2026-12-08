@@ -1,14 +1,21 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 import type { TaskRow } from '@/api/types'
 import TaskItem from '@/components/TaskItem.vue'
+import { buildRows } from '@/lib/tree'
+import { useTodayStore } from '@/stores/today'
 
 /**
  * 列表底部的折叠栏：一行标题 + 展开后才渲染的任务。
  *
  * 展开状态由父级 `v-model:expanded` 控制 —— 换分类时父级统一收起来，
  * 两个栏各自独立，互不影响。
+ *
+ * 栏内同样按 parentId 建树：父任务可能落在这一堆里（比如父子都设置了显示阈值），
+ * 那就该按层级显示，而不是拆散成两条平级任务。
  */
-defineProps<{
+const props = defineProps<{
   tasks: TaskRow[]
   /** 标题里的说明，拼成「还有 N 项{label}」 */
   label: string
@@ -17,6 +24,9 @@ defineProps<{
 }>()
 
 const expanded = defineModel<boolean>('expanded', { default: false })
+
+const store = useTodayStore()
+const rows = computed(() => buildRows(props.tasks, store.isCollapsed))
 </script>
 
 <template>
@@ -35,7 +45,15 @@ const expanded = defineModel<boolean>('expanded', { default: false })
     </button>
 
     <ul v-if="expanded" class="space-y-2 px-2 pb-3">
-      <TaskItem v-for="task in tasks" :key="task.id" :task="task" />
+      <TaskItem
+        v-for="row in rows"
+        :key="row.task.id"
+        :task="row.task"
+        :depth="row.depth"
+        :child-count="row.childCount"
+        :collapsed="row.collapsed"
+        @toggle-collapse="store.toggleCollapse(row.task.id)"
+      />
     </ul>
   </div>
 </template>

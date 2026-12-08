@@ -202,6 +202,44 @@ def test_tasks_filtered_by_tag(client) -> None:
     assert [row["id"] for row in rows] == ["tagged"]
 
 
+def test_tasks_expose_parent_id(client) -> None:
+    """parentId 不能被丢掉：前端只靠它建父子层级。
+
+    两个边界要一起守住：滴答对顶级任务可能给缺省、也可能给空串，
+    空串必须归一成 None，否则前端会把顶级任务当成子任务缩进。
+    """
+    from app.db import session_scope
+    from app.models import Task
+
+    with session_scope() as session:
+        session.add_all(
+            [
+                Task(id="parent", project_id="p1", title="父任务", tags=["sched"], raw={}),
+                Task(
+                    id="child",
+                    project_id="p1",
+                    title="子任务",
+                    tags=["sched"],
+                    raw={"parentId": "parent"},
+                ),
+                Task(
+                    id="blank",
+                    project_id="p1",
+                    title="空串父 id",
+                    tags=["sched"],
+                    raw={"parentId": ""},
+                ),
+            ]
+        )
+        session.commit()
+
+    client.patch("/api/settings", json={"list_id": "p1", "filter_tag": "sched"})
+    rows = {row["id"]: row for row in client.get("/api/tasks").json()}
+    assert rows["child"]["parent_id"] == "parent"
+    assert rows["parent"]["parent_id"] is None
+    assert rows["blank"]["parent_id"] is None
+
+
 def test_sync_requires_list_id(client) -> None:
     resp = client.post("/api/sync")
     assert resp.status_code == 409

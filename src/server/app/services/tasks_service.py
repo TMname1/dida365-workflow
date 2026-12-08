@@ -35,6 +35,13 @@ class TaskFetcher(Protocol):
 
 
 def to_out(task: Task, reveal_days: int | None = None, sort_order: int | None = None) -> dict:
+    """把镜像行转成前端要的结构。
+
+    `parent_id` 从 `raw` 里读，**不建列**：项目启动只 create_all、不做 ALTER，
+    给老表加列不会生效，而 raw 是每次同步整体重写的，一定是最新的。
+    滴答的 `parentId` 对顶级任务可能是缺省、也可能是空串，统一归一成 None，
+    否则前端会把一堆顶级任务误判成子任务。
+    """
     return {
         "id": task.id,
         "title": task.title,
@@ -44,6 +51,7 @@ def to_out(task: Task, reveal_days: int | None = None, sort_order: int | None = 
         "status": task.status,
         "tags": task.tags or [],
         "is_all_day": task.is_all_day,
+        "parent_id": (task.raw or {}).get("parentId") or None,
         "reveal_days": reveal_days,
         "sort_order": sort_order,
     }

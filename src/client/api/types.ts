@@ -7,6 +7,8 @@ export interface TaskRow {
   status: number
   tags: string[]
   is_all_day: boolean
+  /** 父任务 id；null = 顶级任务。层级只在渲染时用，后端不做判断 */
+  parent_id: string | null
   /** 「还剩 N 天起才显示」；null = 不折叠，一直显示 */
   reveal_days: number | null
   /** 无日期任务的手动顺序（越小越靠前）；null = 还没拖过 */

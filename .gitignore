@@ -55,6 +55,8 @@ env/
 !.env.example
 # 部署模板：deploy/.env.example、deploy/.env.prod.example、scripts/.env.deploy.example
 !.env.*.example
+# 前端构建变量也走同一套：只放行 .env.production.example，真实文件各机器自己复制
+# （它不含密钥，但保持"所有 .env* 一律不入库"的一致性，避免下次误提交真正的密钥文件）
 *.egg-info/
 .pytest_cache/
 .mypy_cache/
@@ -68,3 +70,5 @@ htmlcov/
 .code-review-graph/
 # runtime data
 /data/
+
+temp/

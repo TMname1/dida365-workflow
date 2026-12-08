@@ -11,6 +11,7 @@
     "test:e2e": "playwright test",
     "build-only": "vite build",
     "deploy:serve": "tsx --env-file=scripts/.env.deploy scripts/deploy-server.ts",
+    "deploy:client": "pnpm build-only && node scripts/prepare-pages.mjs && wrangler pages deploy dist --project-name todo",
     "type-check": "vue-tsc --build",
     "lint": "run-s \"lint:*\"",
     "lint:oxlint": "oxlint . --fix",
@@ -24,7 +25,9 @@
     "api:seed": "uv run python src/server/scripts/seed_demo.py",
     "api:seed:reset": "uv run python src/server/scripts/seed_demo.py --reset",
     "api:seed:clear": "uv run python src/server/scripts/seed_demo.py --clear",
-    "secret:scan": "gitleaks git --redact --verbose --no-banner --config .gitleaks.toml",
+    "secrets:scan": "gitleaks dir . --config .gitleaks.toml --redact --verbose",
+    "secrets:staged": "gitleaks git --staged --config .gitleaks.toml --redact --verbose",
+    "secrets:history": "gitleaks git . --config .gitleaks.toml --redact --verbose",
     "prepare": "husky"
   },
   "dependencies": {
@@ -65,7 +68,8 @@
     "vite-plugin-vue-devtools": "^8.2.1",
     "vitest": "^4.1.11",
     "vue-eslint-parser": "^10.4.1",
-    "vue-tsc": "^3.3.11"
+    "vue-tsc": "^3.3.11",
+    "wrangler": "^4.171.0"
   },
   "engines": {
     "node": "^22.18.0 || >=24.12.0"

@@ -130,6 +130,10 @@ jobs:
       # playwright.config.ts 在 CI 下用 `pnpm preview`（端口 4173）托管，必须先有 dist
       - name: 构建
         run: pnpm build
+        env:
+          # e2e 由 preview 同源托管，API 走相对路径即可。
+          # 不加这行会读到 .env.production 的线上地址，让 CI 去打生产后端（还会被 CORS 拦）。
+          VITE_API_BASE: /api
 
       - name: 跑 e2e
         run: pnpm exec playwright test --project=chromium

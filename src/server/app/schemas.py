@@ -51,6 +51,8 @@ class TaskOut(BaseModel):
     status: int
     tags: list[str]
     is_all_day: bool
+    # 父任务 id；None = 顶级任务。前端靠它建层级，后端不做层级判断
+    parent_id: str | None = None
     # 「还剩 N 天起才显示」；None = 不折叠，一直显示
     reveal_days: int | None = None
     # 无日期任务的手动顺序（越小越靠前）；None = 还没拖过

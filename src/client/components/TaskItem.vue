@@ -6,9 +6,25 @@ import { taskUrl } from '@/lib/dida'
 import { dayDiff, parseRevealDays } from '@/lib/due'
 import { useTodayStore } from '@/stores/today'
 
-const props = defineProps<{ task: TaskRow }>()
+const props = withDefaults(
+  defineProps<{
+    task: TaskRow
+    /** 层级缩进：0 = 顶级，1 = 直接子任务…… */
+    depth?: number
+    /** 直接子任务数；0 = 叶子，不画展开箭头 */
+    childCount?: number
+    /** 有子任务且当前折叠 */
+    collapsed?: boolean
+  }>(),
+  { depth: 0, childCount: 0, collapsed: false },
+)
+
+const emit = defineEmits<{ 'toggle-collapse': [] }>()
 
 const store = useTodayStore()
+
+/** 每层缩进 20px；顶级任务不缩进 */
+const indent = computed(() => (props.depth > 0 ? props.depth * 20 : 0))
 
 const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const MAX_DAYS = 365
@@ -25,11 +41,18 @@ const editing = ref(false)
 const link = computed(() => taskUrl(props.task.project_id, props.task.id))
 
 /**
- * 能不能拖：只有无日期的任务有"顺序"可言；已完成/聚焦/正在编辑的行也不拖，
+ * 能不能拖：只有无日期的**顶级**任务有"顺序"可言；已完成/聚焦/正在编辑的行也不拖，
  * 免得拖动抢掉选中描述文字、点输入框的手势。
+ *
+ * 子任务不单独拖：它的位置由父任务 + parentId 决定，拖出去只会凭空跑到别的父任务下面。
  */
 const canDrag = computed(
-  () => props.task.due === null && !done.value && !focused.value && !editing.value,
+  () =>
+    props.task.due === null &&
+    props.task.parent_id === null &&
+    !done.value &&
+    !focused.value &&
+    !editing.value,
 )
 const dragging = computed(() => store.draggingId === props.task.id)
 /** 正在拖的任务要插到这一条的哪一边：'before' / 'after' / null */
@@ -198,6 +221,7 @@ function saveDraft(): void {
       dragClass,
       canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
     ]"
+    :style="indent > 0 ? { marginLeft: `${indent}px` } : undefined"
     :title="rowTitle"
     :draggable="canDrag"
     @click="onRowClick"
@@ -206,6 +230,25 @@ function saveDraft(): void {
     @drop="onDrop"
     @dragend="onDragEnd"
   >
+    <button
+      v-if="childCount > 0"
+      class="mt-0.5 flex h-5 w-4 shrink-0 items-center justify-center rounded text-mist-400 transition hover:text-mist-100"
+      :title="collapsed ? `展开 ${childCount} 个子任务` : `收起 ${childCount} 个子任务`"
+      @click.stop="emit('toggle-collapse')"
+    >
+      <svg
+        viewBox="0 0 12 12"
+        class="h-3 w-3 transition-transform"
+        :class="collapsed ? '' : 'rotate-90'"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M4 2.5 8 6l-4 3.5z" />
+      </svg>
+    </button>
+    <!-- 叶子行留同宽占位，让所有任务的勾选框对齐 -->
+    <span v-else class="mt-0.5 h-5 w-4 shrink-0" aria-hidden="true" />
+
     <button
       class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition"
       :class="
@@ -228,6 +271,13 @@ function saveDraft(): void {
       </p>
       <div class="mt-1 flex flex-wrap items-center gap-1.5">
         <span class="text-[11px]" :class="due.cls">{{ due.text }}</span>
+        <span
+          v-if="collapsed"
+          class="rounded border border-ink-600 px-1.5 py-0.5 text-[10px] text-mist-400"
+          title="点左侧箭头展开"
+        >
+          {{ childCount }} 个子任务已折叠
+        </span>
         <span
           v-for="tag in task.tags"
           :key="tag"

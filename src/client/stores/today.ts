@@ -9,6 +9,7 @@ import { moveId } from '@/lib/order'
 const STORAGE_PREFIX = 'dida365:done:'
 const FOCUS_PREFIX = 'dida365:focus:'
 const CATEGORY_KEY = 'dida365:category'
+const COLLAPSED_KEY = 'dida365:collapsed'
 
 /** 按有无到期日分类：全部 / 只看有日期 / 只看无日期 */
 export type DueCategory = 'all' | 'due' | 'nodue'
@@ -99,6 +100,28 @@ function writeFocus(day: string, id: string | null): void {
 }
 
 /**
+ * 父任务的展开/折叠状态。子树是"想看就展开"的东西，跟日期无关，
+ * 所以键里**不带日期**，第二天不会自己弹开。
+ */
+function readCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY)
+    const parsed = raw ? (JSON.parse(raw) as unknown) : []
+    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function writeCollapsed(ids: Set<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]))
+  } catch {
+    // 同上
+  }
+}
+
+/**
  * 任务列表的顺序只有一个真相：后端。
  *
  * 有到期日的按到期时间、优先级排；无日期的排在最后，按用户拖出来的 `sort_order` 排。
@@ -112,6 +135,8 @@ export const useTodayStore = defineStore('today', () => {
   const error = ref<string | null>(null)
   const doneIds = ref<Set<string>>(new Set())
   const category = ref<DueCategory>(readCategory())
+  /** 被折叠的父任务 id；层级只在渲染时用，勾选/排序都不看它 */
+  const collapsedIds = ref<Set<string>>(readCollapsed())
 
   const day = todayIso()
   /** 当前聚焦的任务；null = 不聚焦，所有任务正常显示 */
@@ -144,6 +169,20 @@ export const useTodayStore = defineStore('today', () => {
     const next = focusedId.value === id ? null : id
     focusedId.value = next
     writeFocus(day, next)
+  }
+
+  /** 这个父任务当前是不是折叠的（只有带子任务的行才谈得上折叠） */
+  function isCollapsed(id: string): boolean {
+    return collapsedIds.value.has(id)
+  }
+
+  /** 展开/收起一个父任务的子树；状态存浏览器，刷新后保持不变 */
+  function toggleCollapse(id: string): void {
+    const next = new Set(collapsedIds.value)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    collapsedIds.value = next
+    writeCollapsed(next)
   }
 
   function detailOf(id: string): TaskDetailState | undefined {
@@ -293,6 +332,13 @@ export const useTodayStore = defineStore('today', () => {
       const [rows, settings] = await Promise.all([api.tasks(), api.settings()])
       // 顺序交给后端（到期时间 + 无日期的手动次序），这里不再二次排序
       tasks.value = rows
+      // 折叠状态只留还在列表里的任务，免得键越攒越多
+      const alive = new Set(rows.map((row) => row.id))
+      if ([...collapsedIds.value].some((id) => !alive.has(id))) {
+        const kept = new Set([...collapsedIds.value].filter((id) => alive.has(id)))
+        collapsedIds.value = kept
+        writeCollapsed(kept)
+      }
       // 正文可能已经改过，旧缓存一律作废，等下次聚焦再读
       details.value = {}
       // 列表换了，拖动中的目标行可能已经不存在
@@ -353,6 +399,8 @@ export const useTodayStore = defineStore('today', () => {
     isDimmed,
     toggle,
     toggleFocus,
+    isCollapsed,
+    toggleCollapse,
     clearFocus,
     detailOf,
     loadDetail,

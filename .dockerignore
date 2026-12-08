@@ -1,12 +1,17 @@
 # 构建上下文瘦身 + 防止本地密钥/数据进镜像
-# 注意：dist 必须排除，镜像里的 dist 只来自 stage 1 的构建产物，
-# 免得把本地那份过期产物 COPY 进去（Dockerfile 用的是 --from=web）。
+# 镜像只含后端：前端源码与 dist 都不需要进构建上下文，
+# 前端产物由 `pnpm deploy:client` 单独发布到 Cloudflare Pages。
 
 node_modules
 .venv
 dist
 dist-ssr
 data
+
+# 前端源码：镜像只 COPY src/server，这些不必进上下文
+src/client
+public
+index.html
 
 # 密钥：一律不进构建上下文
 .env

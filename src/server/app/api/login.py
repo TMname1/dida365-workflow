@@ -64,13 +64,17 @@ def login(payload: LoginIn, request: Request, response: Response) -> MeOut:
 
     sessions.reset_failures(key)
     token = sessions.create_session()
+    # 前后端分离后是跨源调用（CF Pages ↔ Cloudflare Tunnel），跨源请求要带上 Cookie
+    # 必须 SameSite=None；而浏览器只接受 "SameSite=None + Secure" 的组合，
+    # 所以本地 http 试跑（AUTH_COOKIE_SECURE=0）时降级成 Lax，否则 Cookie 会被直接丢弃。
+    secure = settings.auth_cookie_secure
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         max_age=COOKIE_MAX_AGE,
         httponly=True,  # 前端 JS 读不到，XSS 偷不走
-        samesite="lax",  # 挡住跨站 POST；同站跳转（滴答授权回调）仍带得上
-        secure=settings.auth_cookie_secure,
+        samesite="none" if secure else "lax",
+        secure=secure,
         path="/",
     )
     return MeOut(authenticated=True, username=settings.auth_username)

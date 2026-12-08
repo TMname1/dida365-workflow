@@ -38,6 +38,12 @@ def _needs_login(path: str) -> bool:
     return path.startswith("/api") or path in PROTECTED_EXTRA
 
 
+def _cors_allow_origins() -> list[str]:
+    """本地开发来源写死，生产来源全走环境变量（仓库公开，代码里不放真实域名）。"""
+    extra = [item.strip() for item in get_settings().cors_origins.split(",") if item.strip()]
+    return ["http://localhost:5173", "http://127.0.0.1:5173", *extra]
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_engine()
@@ -58,6 +64,11 @@ def create_app() -> FastAPI:
     # 先注册登录拦截、再注册 CORS → CORS 在外层，401 响应也带跨域头。
     @app.middleware("http")
     async def require_login(request: Request, call_next):
+        # 跨源部署后每个非简单请求前都会有一次预检。CORS 中间件在外层已经处理了，
+        # 这里再兜一层：万一预检没被识别（缺 Access-Control-Request-Method），
+        # 落到这里会被当成"未登录"拦成 401，浏览器只会报一句语焉不详的 CORS 错误。
+        if request.method == "OPTIONS":
+            return await call_next(request)
         if _needs_login(request.url.path) and not sessions.is_valid(
             request.cookies.get(login.COOKIE_NAME)
         ):
@@ -69,12 +80,13 @@ def create_app() -> FastAPI:
             )
         return await call_next(request)
 
+    # 跨源放行清单：本地 vite 写死，生产前端从环境变量来（不在代码里出现真实域名，
+    # 本仓库是公开的）。部署后必须配 CORS_ORIGINS，否则浏览器会拦掉所有 /api 请求。
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
+        allow_origins=_cors_allow_origins(),
+        # CF Pages 的预览域名每次部署都带随机 hash（<hash>.<项目>.pages.dev），列不全，用正则兜住。
+        allow_origin_regex=get_settings().cors_origin_regex or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

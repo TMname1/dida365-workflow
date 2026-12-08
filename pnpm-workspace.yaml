@@ -13,3 +13,6 @@ allowBuilds:
   cpu-features: false
   # 只被本地 scripts/deploy-server.ts 使用，镜像里跑不到它的安装脚本
   ssh2: false
+  # wrangler 的本地运行时内核。只用 `wrangler pages deploy`（纯 HTTPS 上传），
+  # 不跑 `wrangler dev`，所以它的 postinstall 不需要执行；给了权限也没坏处，只是多余。
+  workerd: false
